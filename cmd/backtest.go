@@ -11,8 +11,8 @@ import (
 
 	"energy-optimiser/config"
 	"energy-optimiser/hub"
-	"energy-optimiser/influx"
 	"energy-optimiser/optimizer"
+	"energy-optimiser/telemetry"
 )
 
 var (
@@ -56,7 +56,10 @@ var backtestCmd = &cobra.Command{
 			to = nowT
 		}
 
-		db, err := influx.New(cfg.InfluxDB)
+		if err := cfg.ValidateNative(); err != nil {
+			return err
+		}
+		db, err := telemetry.FromConfig(cfg.DeviceMonitor)
 		if err != nil {
 			return err
 		}
@@ -252,7 +255,7 @@ var backtestCmd = &cobra.Command{
 // last known value forward across gaps. Samples outside [lo, hi] (raw units,
 // before scale) are rejected — the validated SoC-smoothing recipe (band-reject +
 // hold-last that reproduces a smoothed-SoC HA entity). Values ×scale.
-func resampleSlots(samples []influx.Sample, grid []time.Time, slotDur time.Duration, scale, lo, hi float64) []float64 {
+func resampleSlots(samples []telemetry.Sample, grid []time.Time, slotDur time.Duration, scale, lo, hi float64) []float64 {
 	sort.Slice(samples, func(i, j int) bool { return samples[i].Time.Before(samples[j].Time) })
 	out := make([]float64, len(grid))
 	si := 0

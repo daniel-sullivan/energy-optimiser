@@ -17,3 +17,8 @@ Thumbs.db
 # Config with secrets
 config.local.toml
 .env.local
+# Local migration credentials, history exports and validation evidence.
+private-*/
+NATIVE-ACTIVATION-PREP.md
+NATIVE-INTEGRATION-RESULTS.md
+NATIVE-RELEASE-REVIEW.md

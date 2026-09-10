@@ -1,0 +1,96 @@
+{
+  "time_zone": "UTC",
+  "observe": false,
+  "mode": "live",
+  "service": {
+    "poll_interval": "300s",
+    "planning_horizon": "345600s",
+    "near_horizon": "259200s",
+    "slot_duration": "1800s",
+    "far_slot_duration": "3600s",
+    "web_port": 8099
+  },
+  "homeassistant": {
+    "url": "ws://homeassistant.local:8123/api/websocket",
+    "token": "",
+    "entities": {
+      "battery_soc": "sensor.battery_soc",
+      "pv_power": "sensor.pv_power",
+      "grid_power": "sensor.grid_power",
+      "load_power": "sensor.load_power",
+      "battery_power": "sensor.battery_power"
+    }
+  },
+  "solcast": {
+    "api_key": "",
+    "poll_times": [
+      "06:00",
+      "12:00"
+    ],
+    "sites": [
+      {
+        "name": "house",
+        "id": "",
+        "tilt": 30,
+        "azimuth": 180
+      }
+    ]
+  },
+  "weather": {
+    "latitude": -33.87,
+    "longitude": 151.21
+  },
+  "battery": {
+    "capacity_kwh": 10.0,
+    "max_charge_kw": 5.0,
+    "max_discharge_kw": 5.0,
+    "soc_min": 0.2,
+    "soc_max": 1.0,
+    "efficiency": 0.95
+  },
+  "rates": {
+    "currency": "USD",
+    "peak_rate": 0.35,
+    "off_peak_rate": 0.12,
+    "feed_in_rate": 0.05,
+    "off_peak_windows": [
+      {
+        "start": "01:00",
+        "end": "05:00",
+        "rate": 0.0
+      }
+    ]
+  },
+  "optimizer": {
+    "soc_risk_weight": 2.0,
+    "confidence_threshold": 0.3,
+    "min_charge_kw": 1.0,
+    "blip_cost": 5.0,
+    "max_grid_import_kw": 10.0,
+    "soc_comfort_floor": 0.4
+  },
+  "load_model": {
+    "lookback_days": 30,
+    "recency_half_life_days": 3,
+    "bucket_half_life_days": 10,
+    "conservative_margin": 1.3
+  },
+  "actuator": {
+    "max_charge_current_a": 50,
+    "ac_charge_voltage_v": 103
+  },
+  "pv_model": {
+    "max_pv_kw": 25
+  },
+  "mqtt": {
+    "broker": "tcp://127.0.0.1:1883",
+    "topic_prefix": "homeassistant",
+    "device_id": "srne_system",
+    "username": "",
+    "password": ""
+  },
+  "alerts": {
+    "risk_soc_threshold": 0.15,
+    "expensive_day_yen": 300
+  }
+}

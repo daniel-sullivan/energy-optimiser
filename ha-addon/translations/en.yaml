@@ -46,20 +46,32 @@ configuration:
   entities.load_power:
     name: Load Power Entity
     description: Sensor entity reporting total house load power.
-  influxdb:
-    name: History Datastore
-    description: >-
-      InfluxDB (or InfluxDB-compatible, e.g. VictoriaMetrics) instance the
-      optimiser reads historical data from.
-  influxdb.url:
-    name: URL
-    description: Base URL of the history datastore.
-  influxdb.token:
-    name: Token
-    description: Optional auth token for the history datastore.
-  influxdb.database:
-    name: Database
-    description: Database / bucket name to query.
+  device_monitor:
+    name: Native device-monitor API
+    description: Scoped native history, decision audit and alert transport.
+  device_monitor.url:
+    name: Native API URL
+    description: HTTPS endpoint for the native device-monitor API.
+  device_monitor.token:
+    name: Native API token
+    description: Scoped source token; leave blank when using token_file.
+  device_monitor.token_file:
+    name: Native token file
+    description: Root-only file containing the scoped source token.
+  device_monitor.history_source_id:
+    name: HA history source ID
+  device_monitor.source_id:
+    name: Energy source ID
+  device_monitor.outbox_dir:
+    name: Native outbox directory
+  device_monitor.outbox_max_bytes:
+    name: Pending payload budget (bytes)
+    description: Required positive budget for pending and quarantined audits/alerts; database overhead needs additional space.
+  device_monitor.allow_plain_http:
+    name: Allow plain HTTP
+  device_monitor.site:
+    name: Alert site
+    description: Preserve the existing alert site identity; backend routes are configured separately.
   solcast:
     name: Solcast Forecast
     description: Solcast solar-forecast API credentials and rooftop sites.

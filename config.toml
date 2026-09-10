@@ -22,17 +22,16 @@ slot_duration = "30m"
 far_slot_duration = "60m"      # coarse slot width beyond near_horizon (must divide 60m; off-peak windows must be hour-aligned)
 web_port = 8080
 
-[influxdb]
-url = "http://localhost:8181"
-token = "your-influxdb-token"
-database = "energy"
-
-# HA default InfluxDB uses unit_of_measurement as table name.
-# Adjust these if your sensors use different units (e.g., "kW" instead of "W").
-[influxdb.measurements]
-power = "W"
-temperature = "°C"
-percentage = "%"
+[device_monitor]
+# url = "https://monitor.example.net"
+# token = ""
+# token_file = ""
+# history_source_id = "ha-home"
+# source_id = "energy-optimiser-home"
+# outbox_dir = "/data/native-outbox"
+# outbox_max_bytes = 0
+# allow_plain_http = false
+# site = "home"
 
 [homeassistant]
 url = "ws://homeassistant.local:8123/api/websocket"
@@ -141,10 +140,6 @@ device_id = "srne_system"                 # actuation target: your inverter's MQ
 # [[actuator.charge_windows]]
 # start = "text.srne_solar_system_charge_window_3_start"
 # end = "text.srne_solar_system_charge_window_3_end"
-
-[alertmanager]
-# url = "http://alertmanager:9093"        # POST decision/risk alerts to an Alertmanager (blank = disabled); it routes to Discord/etc.
-# site = "home"                            # routing label attached to every alert (default "home")
 
 [alerts]
 risk_soc_threshold = 0.15                  # projected SoC (0-1) at/below this within 24h -> warn (default 0.15)

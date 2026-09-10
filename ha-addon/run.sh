@@ -8,7 +8,25 @@
 # (matching srne-solar-controller's run.sh) rather than the binary's
 # `env:VARNAME` indirection, and chmod the file 600 as defense in depth.
 
+umask 077
 CONFIG="/data/config.toml"
+
+DM_URL=$(bashio::config 'device_monitor.url')
+DM_TOKEN=$(bashio::config 'device_monitor.token')
+DM_TOKEN_FILE=$(bashio::config 'device_monitor.token_file')
+DM_HISTORY_SOURCE=$(bashio::config 'device_monitor.history_source_id')
+DM_SOURCE=$(bashio::config 'device_monitor.source_id')
+DM_OUTBOX_DIR=$(bashio::config 'device_monitor.outbox_dir')
+DM_OUTBOX_BYTES=$(bashio::config 'device_monitor.outbox_max_bytes')
+DM_PLAIN=$(bashio::config 'device_monitor.allow_plain_http')
+DM_SITE=$(bashio::config 'device_monitor.site')
+
+# JSON string escaping is compatible with TOML basic strings and preserves
+# quotes/backslashes in credentials without evaluating their contents.
+for name in URL TOKEN TOKEN_FILE HISTORY_SOURCE SOURCE OUTBOX_DIR SITE; do
+    var="DM_${name}"
+    printf -v "${var}_TOML" '%s' "$(jq -Rn --arg value "${!var}" '$value')"
+done
 
 TIME_ZONE=$(bashio::config 'time_zone')
 OBSERVE=$(bashio::config 'observe')
@@ -25,6 +43,17 @@ cat > "${CONFIG}" <<EOF
 time_zone = "${TIME_ZONE}"
 observe = ${OBSERVE}
 mode = "${MODE}"
+
+[device_monitor]
+url = ${DM_URL_TOML}
+token = ${DM_TOKEN_TOML}
+token_file = ${DM_TOKEN_FILE_TOML}
+history_source_id = ${DM_HISTORY_SOURCE_TOML}
+source_id = ${DM_SOURCE_TOML}
+outbox_dir = ${DM_OUTBOX_DIR_TOML}
+outbox_max_bytes = ${DM_OUTBOX_BYTES}
+allow_plain_http = ${DM_PLAIN}
+site = ${DM_SITE_TOML}
 
 [service]
 poll_interval = "${POLL_INTERVAL}s"
@@ -58,21 +87,6 @@ load_power = "${LOAD_POWER}"
 EOF
 if [ -n "${BATTERY_POWER}" ] && [ "${BATTERY_POWER}" != "null" ]; then
     echo "battery_power = \"${BATTERY_POWER}\"" >> "${CONFIG}"
-fi
-
-# --- InfluxDB / VictoriaMetrics (history datastore) ---
-INFLUX_URL=$(bashio::config 'influxdb.url')
-INFLUX_TOKEN=$(bashio::config 'influxdb.token')
-INFLUX_DATABASE=$(bashio::config 'influxdb.database')
-
-cat >> "${CONFIG}" <<EOF
-
-[influxdb]
-url = "${INFLUX_URL}"
-database = "${INFLUX_DATABASE}"
-EOF
-if [ -n "${INFLUX_TOKEN}" ] && [ "${INFLUX_TOKEN}" != "null" ]; then
-    echo "token = \"${INFLUX_TOKEN}\"" >> "${CONFIG}"
 fi
 
 # --- Solcast solar forecast ---
@@ -252,21 +266,9 @@ else
     exit 1
 fi
 
-# --- Alertmanager routing + alert thresholds ---
-AM_URL=""
-bashio::config.has_value 'alertmanager.url' && AM_URL=$(bashio::config 'alertmanager.url')
-AM_SITE=$(bashio::config 'alertmanager.site')
+# --- Alert thresholds ---
 RISK_SOC=$(bashio::config 'alerts.risk_soc_threshold')
 EXPENSIVE_YEN=$(bashio::config 'alerts.expensive_day_yen')
-
-if [ -n "${AM_URL}" ] && [ "${AM_URL}" != "null" ]; then
-    cat >> "${CONFIG}" <<EOF
-
-[alertmanager]
-url = "${AM_URL}"
-site = "${AM_SITE}"
-EOF
-fi
 
 cat >> "${CONFIG}" <<EOF
 

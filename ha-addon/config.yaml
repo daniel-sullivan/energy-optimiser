@@ -1,7 +1,7 @@
 name: Energy Optimiser
 description: Forecast-driven off-peak battery charge optimiser for solar + battery systems
 slug: energy-optimiser
-version: 0.2.12
+version: 0.2.13
 url: https://github.com/daniel-sullivan/energy-optimiser
 arch:
   - amd64
@@ -38,10 +38,16 @@ options:
     pv_power: "sensor.pv_power"
     grid_power: "sensor.grid_power"
     load_power: "sensor.load_power"
-  influxdb:
-    url: "http://localhost:8428"
+  device_monitor:
+    url: ""
     token: ""
-    database: "homeassistant"
+    token_file: ""
+    history_source_id: ""
+    source_id: ""
+    outbox_dir: ""
+    outbox_max_bytes: 0
+    allow_plain_http: false
+    site: ""
   solcast:
     api_key: ""
     sites:
@@ -91,9 +97,6 @@ options:
     device_id: "srne_system"
     username: ""
     password: ""
-  alertmanager:
-    url: ""
-    site: "home"
   alerts:
     risk_soc_threshold: 0.15
     expensive_day_yen: 300
@@ -116,10 +119,16 @@ schema:
     pv_power: str
     grid_power: str
     load_power: str
-  influxdb:
-    url: url
+  device_monitor:
+    url: str
     token: password?
-    database: str
+    token_file: str?
+    history_source_id: str
+    source_id: str
+    outbox_dir: str
+    outbox_max_bytes: int
+    allow_plain_http: bool?
+    site: str
   solcast:
     api_key: password
     sites:
@@ -169,9 +178,6 @@ schema:
     device_id: str?
     username: str?
     password: password?
-  alertmanager:
-    url: str?
-    site: str?
   alerts:
     risk_soc_threshold: "float(0,1)"
     expensive_day_yen: float

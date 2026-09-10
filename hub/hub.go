@@ -15,11 +15,11 @@ import (
 	"energy-optimiser/config"
 	"energy-optimiser/forecast"
 	"energy-optimiser/ha"
-	"energy-optimiser/influx"
 	"energy-optimiser/loadmodel"
 	"energy-optimiser/optimizer"
 	"energy-optimiser/pvmodel"
 	"energy-optimiser/serve"
+	"energy-optimiser/telemetry"
 )
 
 // Refresh cadences for the background forecast sources.
@@ -61,7 +61,8 @@ type chargeNotifier interface {
 
 type Hub struct {
 	cfg         *config.Config
-	influx      *influx.Client // nil if unavailable
+	telemetry   *telemetry.Client
+	delivery    *telemetry.Delivery // nil if unavailable
 	solcast     *forecast.SolcastClient
 	weather     *forecast.WeatherClient
 	pvModel     *pvmodel.Model // nil if the persistent model could not be prepared
@@ -133,18 +134,28 @@ func New(cfg *config.Config, dryRun bool) (*Hub, error) {
 	// Initial (untrained) model published before any reader exists; Run trains a
 	// fresh one and swaps it in before starting the web server.
 	h.loadModel = h.newLoadModel()
-	h.notifier = alert.NewNotifier(cfg)
 
-	// InfluxDB — non-fatal in dry-run, load model falls back to defaults
-	db, err := influx.New(cfg.InfluxDB)
+	// native history — non-fatal in dry-run, load model falls back to defaults
+	if err := cfg.ValidateNative(); err != nil {
+		return nil, err
+	}
+	db, err := telemetry.FromConfig(cfg.DeviceMonitor)
 	if err != nil {
 		if dryRun {
-			slog.Warn("influxdb unavailable, using default load model", "error", err)
+			slog.Warn("native history configuration invalid, using default load model", "error", err)
 		} else {
-			return nil, fmt.Errorf("influx: %w", err)
+			return nil, fmt.Errorf("native history: %w", err)
 		}
 	}
-	h.influx = db
+	h.telemetry = db
+	if db != nil {
+		delivery, err := telemetry.NewDelivery(db, cfg.DeviceMonitor.OutboxDir, cfg.DeviceMonitor.OutboxMaxBytes)
+		if err != nil {
+			return nil, fmt.Errorf("native delivery: %w", err)
+		}
+		h.delivery = delivery
+	}
+	h.notifier = alert.NewNotifier(cfg, h.delivery)
 
 	// Persistent PV-response model (far-horizon fill). Non-fatal: on error the
 	// optimiser still runs, the fill degrades to Solcast-only (0 beyond coverage).
@@ -158,8 +169,11 @@ func New(cfg *config.Config, dryRun bool) (*Hub, error) {
 	// inverter writes); live actuation requires an explicit mode = "live".
 	act, err := actuator.New(cfg.ActuatorHW, &cfg.Rates, h.ha, mode)
 	if err != nil {
-		if h.influx != nil {
-			_ = h.influx.Close()
+		if h.telemetry != nil {
+			_ = h.telemetry.Close()
+		}
+		if h.delivery != nil {
+			h.delivery.Close()
 		}
 		return nil, fmt.Errorf("actuator: %w", err)
 	}
@@ -172,8 +186,11 @@ func New(cfg *config.Config, dryRun bool) (*Hub, error) {
 	decisionPub, err := serve.NewDecisionPublisher(cfg.MQTT, dryRun)
 	if err != nil {
 		h.actuator.Close()
-		if h.influx != nil {
-			_ = h.influx.Close()
+		if h.telemetry != nil {
+			_ = h.telemetry.Close()
+		}
+		if h.delivery != nil {
+			h.delivery.Close()
 		}
 		return nil, fmt.Errorf("decision publisher: %w", err)
 	}
@@ -183,8 +200,8 @@ func New(cfg *config.Config, dryRun bool) (*Hub, error) {
 	// actuals) and the HA state cache (SoC), writes only its own rolling-window
 	// JSON under DataDir. History accrues from deploy; nothing is backfilled.
 	var accActuals actualsSource
-	if h.influx != nil {
-		accActuals = influxActuals{client: h.influx}
+	if h.telemetry != nil {
+		accActuals = nativeActuals{client: h.telemetry}
 	}
 	h.accuracy = newAccuracyRecorder(
 		cfg.PVModel.DataDir,
@@ -213,15 +230,21 @@ func (h *Hub) Close() {
 			slog.Warn("grid-charge shutdown lifecycle delivery failed", "error", err)
 		}
 	}
+	if h.delivery != nil {
+		h.delivery.Close()
+	}
 	if h.ha != nil {
 		_ = h.ha.Close()
 	}
-	if h.influx != nil {
-		_ = h.influx.Close()
+	if h.telemetry != nil {
+		_ = h.telemetry.Close()
 	}
 }
 
 func (h *Hub) Run(ctx context.Context) error {
+	if h.delivery != nil {
+		h.delivery.Start(ctx)
+	}
 	// Connect to Home Assistant
 	if err := h.ha.Connect(ctx); err != nil {
 		return fmt.Errorf("ha connect: %w", err)
@@ -255,12 +278,12 @@ func (h *Hub) Run(ctx context.Context) error {
 		h.decisionPub.PublishDiscovery()
 	}
 
-	// Train load model (skip if no InfluxDB). Synchronous and BEFORE the web
+	// Train load model (skip if no native history). Synchronous and BEFORE the web
 	// server starts, so the first tick has a real trained model and no reader
 	// exists yet. Builds a fresh model and publishes it under the load-model lock,
 	// same as the periodic retrain — the initial untrained model from New is only
 	// a placeholder.
-	if h.influx != nil {
+	if h.telemetry != nil {
 		now := time.Now().In(h.cfg.Location())
 		if m, err := h.buildTrainedLoadModel(ctx); err != nil {
 			slog.Warn("load model training incomplete — keeping default model", "error", err)
@@ -272,7 +295,7 @@ func (h *Hub) Run(ctx context.Context) error {
 			slog.Info("load model ready", "confidence", fmt.Sprintf("%.2f", m.Confidence()))
 		}
 	} else {
-		slog.Info("load model using defaults (no InfluxDB)")
+		slog.Info("load model using defaults (no native history)")
 	}
 
 	// Start web server
@@ -444,7 +467,7 @@ func (h *Hub) tick(ctx context.Context) {
 		}
 	}
 	if err := h.notifier.Forecast(ctx, decisionNow, sched); err != nil {
-		slog.Warn("forecast alertmanager post failed", "error", err)
+		slog.Warn("forecast native alert persistence failed", "error", err)
 	}
 
 	h.recordDecision(ctx, decisionNow, slot)
@@ -548,7 +571,7 @@ func (h *Hub) newLoadModel() *loadmodel.Model {
 	})
 }
 
-// buildTrainedLoadModel constructs a FRESH load model and trains it from InfluxDB
+// buildTrainedLoadModel constructs a FRESH load model and trains it from native history
 // history over the configured lookback. It never mutates the live model — the
 // caller publishes the result via swapLoadModel only on success, preserving the
 // invariant that a published model is immutable. Returns an error so the caller
@@ -557,7 +580,7 @@ func (h *Hub) newLoadModel() *loadmodel.Model {
 func (h *Hub) buildTrainedLoadModel(ctx context.Context) (*loadmodel.Model, error) {
 	m := h.newLoadModel()
 	lookback := time.Duration(h.cfg.LoadModel.LookbackDays*24) * time.Hour
-	if err := m.Train(ctx, &loadDataSource{h.influx}, lookback); err != nil {
+	if err := m.Train(ctx, &loadDataSource{h.telemetry}, lookback); err != nil {
 		return nil, err
 	}
 	return m, nil
@@ -594,7 +617,7 @@ func (h *Hub) swapLoadModel(m *loadmodel.Model) {
 // lastLoadTrain is recorded only AFTER a successful swap, so a failed or timed-out
 // retrain retries on the next tick rather than waiting a full day.
 func (h *Hub) maybeRetrainLoadModel(ctx context.Context, now time.Time) {
-	if h.influx == nil {
+	if h.telemetry == nil {
 		return
 	}
 	h.loadTrainMu.Lock()
@@ -694,7 +717,7 @@ func (h *Hub) refreshWeatherAndModel(ctx context.Context, now time.Time) {
 		return
 	}
 	slog.Info("weather forecast refreshed", "points", len(wf.Points))
-	if h.pvModel == nil || h.influx == nil {
+	if h.pvModel == nil || h.telemetry == nil {
 		return
 	}
 	if err := h.pvModel.Update(ctx, h.pvHistory(), wf, now); err != nil {
@@ -705,9 +728,9 @@ func (h *Hub) refreshWeatherAndModel(ctx context.Context, now time.Time) {
 }
 
 // pvHistory binds the metrics client to the PV entity as a pvmodel.PVHistory.
-// Only called when h.influx != nil.
+// Only called when h.telemetry != nil.
 func (h *Hub) pvHistory() pvmodel.PVHistory {
-	return pvHistorySource{client: h.influx, entityID: h.cfg.HomeAssistant.Entities.PVPower}
+	return pvHistorySource{client: h.telemetry, entityID: h.cfg.HomeAssistant.Entities.PVPower}
 }
 
 // solarForecastSlots produces the per-slot solar kW: Solcast within its coverage,
@@ -767,23 +790,19 @@ func (h *Hub) logSolarResidual(now time.Time, grid optimizer.Grid, solar *foreca
 }
 
 func (h *Hub) recordDecision(ctx context.Context, now time.Time, slot *optimizer.Slot) {
-	if slot == nil || h.influx == nil {
+	if slot == nil || h.telemetry == nil {
 		return
 	}
 	if h.dryRun {
 		return // don't write decisions in dry-run
 	}
-	_ = h.influx.WritePoints(ctx, "optimizer_decision", []influx.Point{{
-		Time: now,
-		Tags: map[string]string{},
-		Fields: map[string]any{
-			"grid_charge":     slot.GridCharge,
-			"battery_flow_kw": slot.BatteryFlowKW,
-			"grid_import_kw":  slot.GridImportKW,
-			"grid_export_kw":  slot.GridExportKW,
-			"soc":             slot.SOC,
-		},
-	}})
+	if h.delivery == nil {
+		slog.Warn("native decision audit unavailable")
+		return
+	}
+	if err := h.delivery.QueueDecision(telemetry.Decision{DecidedAt: time.Now().UTC(), SlotAt: now, GridCharge: slot.GridCharge, BatteryFlowKW: slot.BatteryFlowKW, GridImportKW: slot.GridImportKW, GridExportKW: slot.GridExportKW, SOC: slot.SOC}); err != nil {
+		slog.Warn("native decision audit not persisted", "error", err)
+	}
 }
 
 // recordAccuracy captures this slot's predictions (Solcast + learned model for
@@ -962,7 +981,7 @@ func (h *Hub) DataStale() bool {
 // --- loadmodel.DataSource adapter ---
 
 type loadDataSource struct {
-	client *influx.Client
+	client *telemetry.Client
 }
 
 func (s *loadDataSource) QueryPower(ctx context.Context, entityID string, from, to time.Time) ([]loadmodel.Sample, error) {
@@ -975,4 +994,16 @@ func (s *loadDataSource) QueryPower(ctx context.Context, entityID string, from, 
 		out[i] = loadmodel.Sample{Time: v.Time, Value: v.Value}
 	}
 	return out, nil
+}
+
+// NativeStatus exposes redacted delivery and source coverage evidence.
+func (h *Hub) NativeStatus() telemetry.Status {
+	status := telemetry.Status{}
+	if h.delivery != nil {
+		status.Delivery = h.delivery.Stats()
+	}
+	if h.telemetry != nil {
+		status.History = h.telemetry.Coverage()
+	}
+	return status
 }

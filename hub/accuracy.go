@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"energy-optimiser/influx"
 	"energy-optimiser/serve"
+	"energy-optimiser/telemetry"
 )
 
 const (
@@ -36,11 +36,11 @@ type actualsSource interface {
 	MeanPowerKW(ctx context.Context, entityID string, from, to time.Time) (float64, bool, error)
 }
 
-// influxActuals adapts the metrics client: mean of the raw power samples over the
+// nativeActuals adapts the metrics client: mean of the raw power samples over the
 // slot window, converted W→kW. ok=false when no sample covered the window.
-type influxActuals struct{ client *influx.Client }
+type nativeActuals struct{ client *telemetry.Client }
 
-func (a influxActuals) MeanPowerKW(ctx context.Context, entityID string, from, to time.Time) (float64, bool, error) {
+func (a nativeActuals) MeanPowerKW(ctx context.Context, entityID string, from, to time.Time) (float64, bool, error) {
 	samples, err := a.client.QueryPower(ctx, entityID, from, to)
 	if err != nil {
 		return 0, false, err
@@ -187,7 +187,7 @@ func (r *accuracyRecorder) ResolveActuals(ctx context.Context, now time.Time) {
 	r.mu.Lock()
 	var due []time.Time
 	for _, rec := range r.records {
-		if !rec.PVGridResolved && !now.Before(rec.Slot.Add(r.slotDur + accuracyResolveGrace)) {
+		if !rec.PVGridResolved && !now.Before(rec.Slot.Add(r.slotDur+accuracyResolveGrace)) {
 			due = append(due, rec.Slot)
 		}
 	}

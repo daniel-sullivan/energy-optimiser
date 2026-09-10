@@ -28,6 +28,9 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      - name: Add-on config equivalence
+        run: python3 ha-addon/test_render.py
+
   lint:
     runs-on: ubuntu-latest
     steps:

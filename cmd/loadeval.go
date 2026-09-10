@@ -14,8 +14,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"energy-optimiser/config"
-	"energy-optimiser/influx"
 	"energy-optimiser/loadmodel"
+	"energy-optimiser/telemetry"
 )
 
 // loadeval is a walk-forward forecast-accuracy harness for the load model. For
@@ -45,7 +45,7 @@ var (
 // loadEvalSource adapts the influx metrics client to loadmodel.DataSource so the
 // model can train/predict off the same VM data spine the hub uses. (hub's own
 // adapter is unexported, so we define our own tiny one here.)
-type loadEvalSource struct{ c *influx.Client }
+type loadEvalSource struct{ c *telemetry.Client }
 
 func (s loadEvalSource) QueryPower(ctx context.Context, entityID string, from, to time.Time) ([]loadmodel.Sample, error) {
 	ss, err := s.c.QueryPower(ctx, entityID, from, to)
@@ -102,7 +102,10 @@ var loadEvalCmd = &cobra.Command{
 		}
 		lookback := time.Duration(cfg.LoadModel.LookbackDays * 24 * float64(time.Hour))
 
-		db, err := influx.New(cfg.InfluxDB)
+		if err := cfg.ValidateNative(); err != nil {
+			return err
+		}
+		db, err := telemetry.FromConfig(cfg.DeviceMonitor)
 		if err != nil {
 			return err
 		}

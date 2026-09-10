@@ -2,7 +2,9 @@ package config
 
 import (
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 type Config struct {
 	Service       Service       `toml:"service"`
 	InfluxDB      InfluxDB      `toml:"influxdb"`
+	DeviceMonitor DeviceMonitor `toml:"device_monitor"`
 	HomeAssistant HomeAssistant `toml:"homeassistant"`
 	Solcast       Solcast       `toml:"solcast"`
 	Weather       Weather       `toml:"weather"`
@@ -49,6 +52,31 @@ type Config struct {
 // Location returns the configured time zone (Asia/Tokyo by default).
 func (c *Config) Location() *time.Location { return c.loc }
 
+// ValidateNative enforces mandatory fields when native runtime construction is
+// selected. Structural Parse intentionally remains usable for model-only tools.
+func (c *Config) ValidateNative() error {
+	if c.InfluxDB.URL != "" || c.InfluxDB.Token != "" || c.InfluxDB.Database != "" || c.Alertmanager.URL != "" || c.Alertmanager.Site != "" {
+		return fmt.Errorf("legacy influxdb/alertmanager configuration must be migrated to device_monitor; native runtime has no legacy fallback")
+	}
+	return c.DeviceMonitor.ValidateNative()
+}
+
+func (d DeviceMonitor) ValidateNative() error {
+	if d.URL == "" {
+		return fmt.Errorf("device_monitor.url is required; legacy influxdb history is not a runtime fallback")
+	}
+	if d.Token == "" && d.TokenFile == "" {
+		return fmt.Errorf("device_monitor.token or token_file is required")
+	}
+	if d.HistorySourceID == "" || d.SourceID == "" {
+		return fmt.Errorf("device_monitor.history_source_id and source_id are required")
+	}
+	if d.OutboxMaxBytes <= 0 {
+		return fmt.Errorf("device_monitor.outbox_max_bytes must be positive")
+	}
+	return nil
+}
+
 type Service struct {
 	PollInterval    Duration `toml:"poll_interval"`
 	PlanningHorizon Duration `toml:"planning_horizon"`
@@ -66,6 +94,19 @@ type InfluxDB struct {
 	Token        string       `toml:"token"`
 	Database     string       `toml:"database"`
 	Measurements Measurements `toml:"measurements"`
+}
+
+// DeviceMonitor configures native history and decision transport.
+type DeviceMonitor struct {
+	URL             string `toml:"url"`
+	Token           string `toml:"token"`
+	TokenFile       string `toml:"token_file"`
+	HistorySourceID string `toml:"history_source_id"`
+	SourceID        string `toml:"source_id"`
+	OutboxDir       string `toml:"outbox_dir"`
+	OutboxMaxBytes  int64  `toml:"outbox_max_bytes"`
+	AllowPlainHTTP  bool   `toml:"allow_plain_http"`
+	Site            string `toml:"site"`
 }
 
 // Measurements maps data types to InfluxDB table names.
@@ -332,9 +373,8 @@ type MQTT struct {
 	DecisionDeviceID string `toml:"decision_device_id"`
 }
 
-// Alertmanager configures posting decision/risk alerts to an Alertmanager
-// /api/v2/alerts endpoint, which routes them to Discord (and phone-push on
-// critical) via the existing home alerting pipeline. Empty URL disables posting.
+// Alertmanager retains legacy config shape for a clear native migration error.
+// Runtime delivery uses DeviceMonitor; these fields never select a sender.
 type Alertmanager struct {
 	URL  string `toml:"url"`  // base URL, e.g. http://alertmanager:9093
 	Site string `toml:"site"` // routing label (camp|home); default "home"
@@ -610,8 +650,37 @@ func (c *Config) finalize() error {
 	if c.HomeAssistant.Token, err = resolveSecret(c.HomeAssistant.Token); err != nil {
 		return fmt.Errorf("homeassistant token: %w", err)
 	}
-	if c.InfluxDB.Token, err = resolveSecret(c.InfluxDB.Token); err != nil {
-		return fmt.Errorf("influxdb token: %w", err)
+	if c.DeviceMonitor.Token != "" && c.DeviceMonitor.TokenFile != "" {
+		return fmt.Errorf("configure device_monitor.token or token_file, not both")
+	}
+	if c.DeviceMonitor.Token, err = resolveSecret(c.DeviceMonitor.Token); err != nil {
+		return fmt.Errorf("device_monitor token: %w", err)
+	}
+	if c.DeviceMonitor.TokenFile != "" {
+		file, err := os.Open(c.DeviceMonitor.TokenFile)
+		if err != nil {
+			return fmt.Errorf("device_monitor token_file cannot be read")
+		}
+		info, statErr := file.Stat()
+		if statErr != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+			_ = file.Close()
+			return fmt.Errorf("device_monitor token_file must be a private regular file")
+		}
+		raw, readErr := io.ReadAll(io.LimitReader(file, 4097))
+		_ = file.Close()
+		if readErr != nil || len(raw) > 4096 {
+			return fmt.Errorf("device_monitor token_file invalid")
+		}
+		c.DeviceMonitor.Token = strings.TrimSpace(string(raw))
+		if c.DeviceMonitor.Token == "" {
+			return fmt.Errorf("device_monitor token_file is empty")
+		}
+	}
+	if c.DeviceMonitor.OutboxDir == "" {
+		c.DeviceMonitor.OutboxDir = filepath.Join(c.PVModel.DataDir, "native-outbox")
+	}
+	if c.DeviceMonitor.Site == "" {
+		c.DeviceMonitor.Site = "home"
 	}
 	if c.MQTT.Password, err = resolveSecret(c.MQTT.Password); err != nil {
 		return fmt.Errorf("mqtt password: %w", err)

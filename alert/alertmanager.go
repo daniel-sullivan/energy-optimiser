@@ -14,6 +14,8 @@ import (
 // and all dynamic detail (times, %, cost) goes in annotations — otherwise a
 // changing value would spawn a new alert every tick.
 type Alert struct {
+	State       string            `json:"-"`
+	ObservedAt  time.Time         `json:"-"`
 	Labels      map[string]string `json:"labels"`
 	Annotations map[string]string `json:"annotations,omitempty"`
 	StartsAt    time.Time         `json:"startsAt"`

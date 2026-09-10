@@ -6,48 +6,53 @@ on:
       - "v*"
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Build
+        run: go build ./...
+      - name: Test
+        run: go test -race -cover ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Add-on config equivalence
+        run: python3 ha-addon/test_render.py
+      - name: Lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.13.2
+
   version:
+    needs: validate
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-
-      - name: Set version from tag
+      - name: Verify add-on version matches tag
         id: version
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-
-      - name: Update config.yaml version
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          sed -i "s/^version:.*/version: ${version}/" ha-addon/config.yaml
-
-      - name: Commit release
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add ha-addon/config.yaml
-          git diff --cached --quiet || git commit -m "Release ${GITHUB_REF_NAME}: update add-on version"
-          git push origin HEAD:main
-
-      - name: Create GitHub release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release create "$GITHUB_REF_NAME" --generate-notes --title "$GITHUB_REF_NAME" || \
-          gh release edit "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME"
+          expected="${GITHUB_REF_NAME#v}"
+          actual="$(sed -n 's/^version: *//p' ha-addon/config.yaml)"
+          if [ -z "${actual}" ] || [ "${actual}" != "${expected}" ]; then
+            echo "ha-addon/config.yaml version (${actual:-missing}) does not match tag ${GITHUB_REF_NAME}" >&2
+            exit 1
+          fi
+          echo "version=${expected}" >> "$GITHUB_OUTPUT"
 
   build:
     needs: version
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     strategy:
       matrix:
         include:
@@ -62,21 +67,16 @@ jobs:
             base: ghcr.io/home-assistant/armv7-base:3.20
     steps:
       - uses: actions/checkout@v6
-
       - name: Use version from tag
         id: version
         run: echo "version=${{ needs.version.outputs.version }}" >> "$GITHUB_OUTPUT"
-
       - uses: docker/setup-qemu-action@v4
-
       - uses: docker/setup-buildx-action@v4
-
       - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Build and push
         uses: docker/build-push-action@v7
         with:
@@ -91,3 +91,20 @@ jobs:
             ghcr.io/${{ github.repository }}/${{ matrix.arch }}:latest
           cache-from: type=gha,scope=${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME"
+          else
+            gh release create "$GITHUB_REF_NAME" --generate-notes --title "$GITHUB_REF_NAME"
+          fi
