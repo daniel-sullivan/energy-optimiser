@@ -12,6 +12,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"energy-optimiser/config"
@@ -172,6 +173,15 @@ type Actuator struct {
 	// duringShutdown makes pause/awaitConfirmed use non-abortable waits for the
 	// final fail-safe, so the shutdown disable write is never dropped.
 	duringShutdown bool
+	// want is the plan's per-unit current before the per-leg limit; the watchdog
+	// re-applies the limit to it between plan ticks.
+	want float64
+	// raise damps increases of the charge current; see pace.
+	raise pacer
+
+	// full is the "charge to full" request: written by the loop, read anywhere.
+	full   atomic.Bool
+	onFull func(bool)
 }
 
 type cmdKind int
@@ -180,12 +190,14 @@ const (
 	cmdPlan cmdKind = iota
 	cmdWatchdog
 	cmdSafe
+	cmdFull
 )
 
 type command struct {
 	kind   cmdKind
 	plan   ChargePlan
 	reason string // cmdSafe
+	on     bool   // cmdFull
 	done   chan error
 }
 
@@ -422,6 +434,8 @@ func (a *Actuator) handle(c command) (err error) {
 		return a.handleWatchdog()
 	case cmdSafe:
 		return a.stopCharge(c.reason)
+	case cmdFull:
+		return a.handleFull(c.on)
 	default:
 		return fmt.Errorf("actuator: unknown command kind %d", c.kind)
 	}
@@ -451,6 +465,9 @@ func (a *Actuator) handlePlan(plan ChargePlan) error {
 		a.commit = chargeCommitment{}
 		return nil
 	}
+	if a.full.Load() {
+		return a.driveFull() // a "charge to full" request outranks the plan
+	}
 
 	if observed == ChargeOff && a.commit.active {
 		a.commit = chargeCommitment{}
@@ -478,7 +495,7 @@ func (a *Actuator) handlePlan(plan ChargePlan) error {
 		// through a wobble (Charging=false / rounds-to-zero) so we keep charging.
 		amps := a.kwToAmps(plan.GridKW)
 		if !plan.Charging || round1(amps) <= 0 {
-			amps = a.st.amps
+			amps = a.want
 		}
 		if round1(amps) <= 0 {
 			return nil // nothing sensible to command yet; hold (switch already on)
@@ -543,8 +560,15 @@ func (a *Actuator) extendCommitment(plan ChargePlan) {
 // live current adjust (the switch is already on).
 func (a *Actuator) startCharge(amps float64) error {
 	observed := a.observeCharging()
+	a.want = amps
 	if a.st.charging && observed == ChargeOn {
+		if len(a.cfg.LegLoadEntities) > 0 {
+			return a.settleCurrent(amps)
+		}
 		return a.adjustCurrent(amps)
+	}
+	if len(a.cfg.LegLoadEntities) > 0 {
+		amps = wholeAmps(math.Min(amps, a.legLimit()))
 	}
 
 	slog.Info("actuator: START grid charge", "amps", round1(amps))
@@ -614,6 +638,7 @@ func (a *Actuator) stopCharge(reason string) error {
 		return nil
 	}
 	a.commit = chargeCommitment{}
+	a.want, a.raise = 0, pacer{}
 	if observed == ChargeOff && a.currentConfirmedZero() {
 		a.st.charging = false
 		a.st.amps = 0
@@ -741,9 +766,15 @@ func (a *Actuator) watchdogTicker(ctx context.Context) {
 // window, timed charge is forced to the safe state and the commitment is cleared.
 func (a *Actuator) handleWatchdog() error {
 	observed := a.syncObservedCharging()
+	if a.full.Load() && a.mode.actuates() {
+		return a.driveFull()
+	}
 	_, offPeak := a.rates.ActiveWindow(a.now())
 	if offPeak && (observed == ChargeOff || observed == ChargeOn && a.st.charging) {
-		return nil
+		if observed == ChargeOn && a.mode.actuates() && len(a.cfg.LegLoadEntities) > 0 && a.want > 0 {
+			return a.settleCurrent(a.want) // only the per-leg limit; the plan stays in charge
+		}
+		return a.normalPriority()
 	}
 	if !a.mode.mayWrite() {
 		if observed != ChargeOff {
@@ -756,7 +787,19 @@ func (a *Actuator) handleWatchdog() error {
 	if offPeak {
 		reason = "watchdog: timed charge is not freshly confirmed as actuator-owned"
 	}
-	return a.stopCharge(reason)
+	if err := a.stopCharge(reason); err != nil {
+		return err
+	}
+	return a.normalPriority()
+}
+
+// normalPriority keeps the house on battery priority whenever no "charge to full"
+// request is running, so a leftover manual change cannot idle the battery.
+func (a *Actuator) normalPriority() error {
+	if !a.mode.actuates() || !a.feedLive() {
+		return nil
+	}
+	return a.setPriority(a.cfg.NormalPriority)
 }
 
 // --- startup reconciliation ---
@@ -1057,6 +1100,8 @@ func (a *Actuator) kwToAmps(gridKW float64) float64 {
 type persistState struct {
 	Charging bool    `json:"charging"`
 	Amps     float64 `json:"amps"`
+	// Full is the exception: a "charge to full" request is resumed after a restart.
+	Full bool `json:"full,omitempty"`
 }
 
 func (a *Actuator) persistPath() string {
@@ -1070,6 +1115,7 @@ func (a *Actuator) persist() {
 	data, err := json.Marshal(persistState{
 		Charging: a.st.charging,
 		Amps:     a.st.amps,
+		Full:     a.full.Load(),
 	})
 	if err != nil {
 		return
@@ -1128,6 +1174,7 @@ func (a *Actuator) loadPersist() {
 		return
 	}
 	a.st = chargeState{amps: ps.Amps}
+	a.full.Store(ps.Full)
 }
 
 func round1(v float64) float64 { return math.Round(v*10) / 10 }

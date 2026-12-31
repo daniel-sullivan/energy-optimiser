@@ -51,6 +51,8 @@ type chargeActuator interface {
 	Close()
 	SetChargePlan(context.Context, actuator.ChargePlan) error
 	ChargingObserved() actuator.ChargeObservation
+	FullRequested() bool
+	RequestFull(context.Context, bool) error
 }
 
 type chargeNotifier interface {
@@ -112,6 +114,9 @@ type Hub struct {
 	// slow metrics lookup never overlaps itself across ticks.
 	accResolveMu      sync.Mutex
 	accResolveRunning bool
+
+	// fullPress is the "charge to full" press being applied, nil when none is.
+	fullPress atomic.Pointer[fullPress]
 
 	started atomic.Bool
 	closed  atomic.Bool
@@ -195,6 +200,12 @@ func New(cfg *config.Config, dryRun bool) (*Hub, error) {
 		return nil, fmt.Errorf("decision publisher: %w", err)
 	}
 	h.decisionPub = decisionPub
+	act.OnFullChange(func(on bool) {
+		if h.fullPress.Load() == nil { // else the press itself reports
+			decisionPub.PublishFull(on)
+		}
+	})
+	decisionPub.HandleFull(h.RequestFull)
 
 	// Forecast-accuracy recorder — observe-safe: reads the metrics store (PV/grid
 	// actuals) and the HA state cache (SoC), writes only its own rolling-window
@@ -272,10 +283,12 @@ func (h *Hub) Run(ctx context.Context) error {
 	// Non-fatal: a broker outage shouldn't block the optimizer loop (paho
 	// retries in the background once connected; here we just try once at
 	// startup and log on failure).
+	h.decisionPub.PublishFull(h.actuator.FullRequested()) // so connecting announces the resumed state
 	if err := h.decisionPub.Connect(); err != nil {
 		slog.Warn("decision publisher mqtt connect failed", "error", err)
 	} else {
 		h.decisionPub.PublishDiscovery()
+		h.decisionPub.PublishFull(h.actuator.FullRequested())
 	}
 
 	// Train load model (skip if no native history). Synchronous and BEFORE the web
@@ -891,6 +904,10 @@ func (h *Hub) publishDecision(now time.Time, slot *optimizer.Slot, sched *optimi
 	if sched != nil {
 		state.ObjectiveValue = sched.ObjectiveValue
 	}
+	if h.actuator.FullRequested() {
+		state.GridCharge = true
+		state.Rationale = fmt.Sprintf("Charging to full on request (SoC %.0f%%)", currentSOC*100)
+	}
 	if chargeH != nil {
 		state.ChargeRemainingH = chargeH
 		state.ChargeRemainingFmt = serve.FormatHours(*chargeH)
@@ -909,6 +926,43 @@ func (h *Hub) Schedule() *optimizer.Schedule {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return h.schedule
+}
+
+// FullRequested reports a running "charge to full" request.
+// A press the inverter is still working on already counts, so the button and the
+// switch show it at once.
+func (h *Hub) FullRequested() bool {
+	if p := h.fullPress.Load(); p != nil {
+		return p.on
+	}
+	return h.actuator.FullRequested()
+}
+
+type fullPress struct{ on bool }
+
+// RequestFull starts or stops "charge to full" (dashboard button) without waiting
+// for the inverter.
+func (h *Hub) RequestFull(on bool) {
+	press := h.announceFull(on)
+	go h.applyFull(press)
+}
+
+func (h *Hub) announceFull(on bool) *fullPress {
+	press := &fullPress{on: on}
+	h.fullPress.Store(press)
+	h.decisionPub.PublishFull(on)
+	h.broadcast()
+	return press
+}
+
+func (h *Hub) applyFull(press *fullPress) {
+	if err := h.actuator.RequestFull(context.Background(), press.on); err != nil {
+		slog.Error("charge to full", "on", press.on, "error", err)
+	}
+	if h.fullPress.CompareAndSwap(press, nil) { // unless pressed again meanwhile
+		h.decisionPub.PublishFull(h.actuator.FullRequested()) // also corrects a refused press
+		h.broadcast()
+	}
 }
 
 func (h *Hub) LoadConfidence() float64 { return h.currentLoadModel().Confidence() }

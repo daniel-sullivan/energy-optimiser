@@ -458,6 +458,23 @@ type ActuatorHW struct {
 	// 8 kW when that too is unset). Bounds the per-unit clamp as a second limit.
 	MaxChargeKW float64 `toml:"max_charge_kw"`
 
+	// LegLimitA is the most current (A) one mains leg may carry, house plus charging;
+	// it sits below the main breaker. LegAmpsPerAmp is what one amp of the per-unit
+	// setting adds to each leg (measured: 40 A set, 22 A per leg). LegLoadEntities
+	// are the HOUSE load currents per leg; without them there is no per-leg limit.
+	LegLimitA       float64  `toml:"leg_limit_a"`
+	LegAmpsPerAmp   float64  `toml:"leg_amps_per_amp"`
+	LegLoadEntities []string `toml:"leg_load_entities"`
+
+	// OutputPrioritySelect is the inverter's output priority. "Charge to full" uses
+	// MainsPriority (house on mains, mains charging at any hour); otherwise the
+	// actuator keeps NormalPriority (house on battery).
+	OutputPrioritySelect string `toml:"output_priority_select"`
+	MainsPriority        string `toml:"mains_priority"`
+	NormalPriority       string `toml:"normal_priority"`
+	// BatterySOCEntity is derived from HomeAssistant.Entities, not TOML.
+	BatterySOCEntity string `toml:"-"`
+
 	// StateDir persists the actuator's charge intent across restarts. This is
 	// informational only: reconcile disables timed charge on every start, so a
 	// lost/corrupt file never affects safety.
@@ -771,6 +788,28 @@ func (c *Config) finalizeActuator() {
 			{Start: "text.srne_solar_system_charge_window_3_start", End: "text.srne_solar_system_charge_window_3_end"},
 		}
 	}
+	if a.LegLimitA == 0 {
+		a.LegLimitA = 50 // 60 A main breaker
+	}
+	if a.LegAmpsPerAmp == 0 {
+		a.LegAmpsPerAmp = 0.55
+	}
+	if a.LegLoadEntities == nil {
+		a.LegLoadEntities = []string{
+			"sensor.srne_solar_system_load_current_l1",
+			"sensor.srne_solar_system_load_current_l2",
+		}
+	}
+	if a.OutputPrioritySelect == "" {
+		a.OutputPrioritySelect = "select.srne_solar_system_output_priority"
+	}
+	if a.MainsPriority == "" {
+		a.MainsPriority = "SOL"
+	}
+	if a.NormalPriority == "" {
+		a.NormalPriority = "SBU"
+	}
+	a.BatterySOCEntity = c.HomeAssistant.Entities.BatterySOC
 	if a.NumUnits == 0 {
 		a.NumUnits = 2
 	}

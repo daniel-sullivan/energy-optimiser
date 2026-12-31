@@ -37,6 +37,8 @@ type StateProvider interface {
 	LastTick() time.Time
 	DataStale() bool
 	Accuracy() AccuracySnapshot
+	FullRequested() bool
+	RequestFull(on bool) // returns at once; the inverter follows within a minute
 	Subscribe() *Subscriber
 	Unsubscribe(sub *Subscriber)
 }
@@ -86,6 +88,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("GET /api/schedule", s.handleSchedule)
 	mux.HandleFunc("GET /api/decision", s.handleDecision)
 	mux.HandleFunc("GET /sse", s.handleSSE)
+	mux.HandleFunc("POST /charge-to-full", s.handleFull)
 
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", s.port),
@@ -110,6 +113,17 @@ func (s *Server) handleDashboard(w http.ResponseWriter, _ *http.Request) {
 		slog.Error("template render", "error", err)
 		http.Error(w, "render error", http.StatusInternalServerError)
 	}
+}
+
+// handleFull is the "charge to full" button: on=1 starts, on=0 stops.
+func (s *Server) handleFull(w http.ResponseWriter, r *http.Request) {
+	on := r.FormValue("on")
+	if on != "0" && on != "1" {
+		http.Error(w, "on must be 0 or 1", http.StatusBadRequest)
+		return
+	}
+	s.provider.RequestFull(on == "1")
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {

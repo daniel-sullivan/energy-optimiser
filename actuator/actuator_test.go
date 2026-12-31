@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -36,6 +37,7 @@ type fakeHA struct {
 	attrs      map[string]map[string]any
 	generation map[string]uint64
 	fresh      map[string]bool // per-entity liveness; absent ⇒ freshOK
+	wholeAmps  bool            // store numbers as the inverter does: rounded
 	freshOK    bool            // default when entity absent from `fresh`
 	connected  bool            // raw connection state (feedLive fallback when no liveness entities)
 	ackErr     error           // if set, CallServiceAck returns it (no reflect)
@@ -88,10 +90,16 @@ func (f *fakeHA) CallServiceAck(_ context.Context, domain, service string, data 
 	case "set_value":
 		switch v := data["value"].(type) {
 		case float64:
+			if f.wholeAmps {
+				v = math.Round(v)
+			}
 			f.states[entity] = strconv.FormatFloat(v, 'f', -1, 64)
 		case string:
 			f.states[entity] = v
 		}
+	}
+	if service == "select_option" {
+		f.states[entity], _ = data["option"].(string)
 	}
 	f.generation[entity]++
 	return nil
@@ -245,12 +253,12 @@ const (
 	switchEntity   = "switch.timed_charge"
 	ampsEntity     = "number.mains_a"
 	livenessEntity = "sensor.srne_battery_power" // fast-moving feed-liveness probe
-	w1s          = "text.w1_start"
-	w1e          = "text.w1_end"
-	w2s          = "text.w2_start"
-	w2e          = "text.w2_end"
-	w3s          = "text.w3_start"
-	w3e          = "text.w3_end"
+	w1s            = "text.w1_start"
+	w1e            = "text.w1_end"
+	w2s            = "text.w2_start"
+	w2e            = "text.w2_end"
+	w3s            = "text.w3_start"
+	w3e            = "text.w3_end"
 )
 
 func testCfg(t *testing.T) config.ActuatorHW {

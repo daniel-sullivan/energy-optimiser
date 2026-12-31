@@ -20,6 +20,8 @@
     </div>
     <div class="why">{{.Decision.Rationale}}</div>
     {{if .Decision.NextLabel}}<div class="next"><span class="glyph"></span>{{.Decision.NextLabel}}</div>{{end}}
+    <button class="full{{if .Full}} on{{end}}" hx-post="charge-to-full" hx-vals='{"on":"{{if .Full}}0{{else}}1{{end}}"}' hx-swap="none"
+            onclick="this.textContent='{{if .Full}}Stopping…{{else}}Starting…{{end}}'">{{if .Full}}Stop charging to full{{else}}Charge to full{{end}}</button>
 </div>
 {{end}}
 

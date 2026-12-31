@@ -35,6 +35,9 @@ func (a *lifecycleActuator) Start(context.Context) error {
 func (a *lifecycleActuator) SetChargePlan(context.Context, actuator.ChargePlan) error {
 	return nil
 }
+func (a *lifecycleActuator) FullRequested() bool                     { return false }
+func (a *lifecycleActuator) RequestFull(context.Context, bool) error { return nil }
+
 func (a *lifecycleActuator) ChargingObserved() actuator.ChargeObservation {
 	a.mu.Lock()
 	defer a.mu.Unlock()

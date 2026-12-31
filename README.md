@@ -100,6 +100,14 @@ commands the "charge from mains" switch):
 | Charge Time Remaining | Hours to full at the current charge rate (raw + formatted) |
 | Discharge Time Remaining | Hours to the SOC floor at the current discharge rate (raw + formatted) |
 
+### Charge to full
+
+Press **Charge to full** on the dashboard, or turn on the `Charge to Full` switch
+in Home Assistant, to charge from the grid at any hour until the battery is full.
+The inverter then returns to battery priority and the normal plan. The charge
+current always follows the house load, so that house plus charging stays within
+`leg_limit_a` (default 50 A) on every mains leg.
+
 ### Dashboard
 
 The add-on includes a live dashboard (HTMX + server-sent events, no client
