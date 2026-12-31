@@ -2,6 +2,7 @@ package alert
 
 import (
 	"context"
+	"energy-optimiser/telemetry"
 	"fmt"
 	"sync"
 	"time"
@@ -34,10 +35,11 @@ type ChargeStatus struct {
 	Context *ChargeContext
 }
 
-// Notifier turns confirmed grid-charge state and forecast risks into Alertmanager
-// alerts. Alertmanager owns deduplication, grouping, routing, and expiry.
+// Notifier preserves observed charge and forecast risk semantics; its native
+// sender durably records events without waiting for network delivery.
 type Notifier struct {
-	am        *AlertManager
+	am        alertSender
+	restored  bool
 	loc       *time.Location
 	rates     config.Rates
 	site      string
@@ -56,9 +58,8 @@ type Notifier struct {
 	staleCleared      bool
 }
 
-// NewNotifier builds a Notifier from config. A missing Alertmanager URL disables
-// posting; zeroed thresholds fall back to defaults (risk_soc 0.15, threshold 300).
-func NewNotifier(cfg *config.Config) *Notifier {
+// NewNotifier uses native durable delivery. Existing threshold defaults remain.
+func NewNotifier(cfg *config.Config, delivery *telemetry.Delivery) *Notifier {
 	slot := cfg.Service.SlotDuration.Hours()
 	if slot <= 0 {
 		slot = 0.5
@@ -67,7 +68,7 @@ func NewNotifier(cfg *config.Config) *Notifier {
 	if poll <= 0 {
 		poll = 5 * time.Minute
 	}
-	site := cfg.Alertmanager.Site
+	site := cfg.DeviceMonitor.Site
 	if site == "" {
 		site = "home"
 	}
@@ -80,7 +81,7 @@ func NewNotifier(cfg *config.Config) *Notifier {
 		exp = 300
 	}
 	return &Notifier{
-		am:        NewAlertManager(cfg.Alertmanager.URL),
+		am:        &nativeSender{delivery: delivery},
 		loc:       cfg.Location(),
 		rates:     cfg.Rates,
 		site:      site,
@@ -98,21 +99,16 @@ func NewNotifier(cfg *config.Config) *Notifier {
 func (n *Notifier) Lifecycle(ctx context.Context, now time.Time, status ChargeStatus) error {
 	n.sendMu.Lock()
 	defer n.sendMu.Unlock()
+	if err := n.restore(); err != nil {
+		return err
+	}
 
 	snapshot := n.prepareLifecycle(now, status)
 	if status.State == ChargeOn && n.chargeEpisode == nil && n.pendingFiring == nil && snapshot.candidate != nil {
 		a := *snapshot.candidate
 		n.pendingFiring = &a
 	}
-	if snapshot.candidate == nil {
-		n.applyLifecycleSnapshot(snapshot)
-		return nil
-	}
-	if err := n.am.Send(ctx, []Alert{*snapshot.candidate}); err != nil {
-		return err
-	}
-	n.applyLifecycleSnapshot(snapshot)
-	return nil
+	return n.commit(ctx, snapshot)
 }
 
 func (n *Notifier) applyLifecycleSnapshot(snapshot lifecycleSnapshot) {
@@ -127,20 +123,15 @@ func (n *Notifier) applyLifecycleSnapshot(snapshot lifecycleSnapshot) {
 func (n *Notifier) ResolveGridCharge(ctx context.Context, now time.Time) error {
 	n.sendMu.Lock()
 	defer n.sendMu.Unlock()
+	if err := n.restore(); err != nil {
+		return err
+	}
 
 	if n.chargeEpisode == nil && n.pendingFiring == nil && !n.staleCleared {
 		n.staleClearPending = true
 	}
 	snapshot := n.prepareLifecycle(now, ChargeStatus{State: ChargeOff})
-	if snapshot.candidate == nil {
-		n.applyLifecycleSnapshot(snapshot)
-		return nil
-	}
-	if err := n.am.Send(ctx, []Alert{*snapshot.candidate}); err != nil {
-		return err
-	}
-	n.applyLifecycleSnapshot(snapshot)
-	return nil
+	return n.commit(ctx, snapshot)
 }
 
 type lifecycleSnapshot struct {
@@ -163,6 +154,8 @@ func (n *Notifier) prepareLifecycle(now time.Time, status ChargeStatus) lifecycl
 		}
 		a := *base
 		a.EndsAt = now.Add(n.resolveIn)
+		a.ObservedAt = now
+		a.State = "firing"
 		return lifecycleSnapshot{
 			candidate:        &a,
 			nextEpisode:      &a,
@@ -183,6 +176,8 @@ func (n *Notifier) prepareLifecycle(now time.Time, status ChargeStatus) lifecycl
 		}
 		a := *base
 		a.EndsAt = now.Add(n.resolveIn)
+		a.ObservedAt = now
+		a.State = "firing"
 		return lifecycleSnapshot{
 			candidate:             &a,
 			nextEpisode:           &a,
@@ -194,6 +189,8 @@ func (n *Notifier) prepareLifecycle(now time.Time, status ChargeStatus) lifecycl
 	if n.chargeEpisode != nil {
 		a := *n.chargeEpisode
 		a.EndsAt = now
+		a.ObservedAt = now
+		a.State = "resolved"
 		return lifecycleSnapshot{
 			candidate:        &a,
 			nextStaleCleared: true,
@@ -202,6 +199,8 @@ func (n *Notifier) prepareLifecycle(now time.Time, status ChargeStatus) lifecycl
 	if n.pendingFiring != nil {
 		a := *n.pendingFiring
 		a.EndsAt = now
+		a.ObservedAt = now
+		a.State = "resolved"
 		return lifecycleSnapshot{
 			candidate:        &a,
 			nextStaleCleared: true,
@@ -215,6 +214,8 @@ func (n *Notifier) prepareLifecycle(now time.Time, status ChargeStatus) lifecycl
 	}
 	a := n.alert("EnergyOptimiserGridCharge", "warning", "⚡ Grid charging observed.", now)
 	a.EndsAt = now
+	a.ObservedAt = now
+	a.State = "resolved"
 	return lifecycleSnapshot{
 		candidate:        &a,
 		nextStaleCleared: true,
@@ -255,6 +256,7 @@ func (n *Notifier) Forecast(ctx context.Context, decisionNow time.Time, sched *o
 
 func (n *Notifier) alert(name, severity, summary string, now time.Time) Alert {
 	return Alert{
+		State: "firing", ObservedAt: now,
 		Labels: map[string]string{
 			"alertname": name,
 			"site":      n.site,

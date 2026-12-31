@@ -6,9 +6,9 @@ import (
 	"time"
 
 	"energy-optimiser/forecast"
-	"energy-optimiser/influx"
 	"energy-optimiser/optimizer"
 	"energy-optimiser/pvmodel"
+	"energy-optimiser/telemetry"
 )
 
 // Hybrid solar-fill tuning. The near horizon is Solcast truth; beyond Solcast's
@@ -38,7 +38,7 @@ type PVPredictor interface {
 // pvHistorySource adapts the metrics client to pvmodel.PVHistory, binding the PV
 // power entity id. The model never depends on the influx client type directly.
 type pvHistorySource struct {
-	client   *influx.Client
+	client   *telemetry.Client
 	entityID string
 }
 

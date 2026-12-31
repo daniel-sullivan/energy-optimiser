@@ -7,6 +7,9 @@ import (
 
 	"energy-optimiser/config"
 	"energy-optimiser/optimizer"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestTimeRemaining_Charging(t *testing.T) {
@@ -202,4 +205,23 @@ func TestNewDecisionPublisher_DryRun(t *testing.T) {
 	p.PublishDiscovery()
 	p.PublishState(DecisionState{Rationale: "test"})
 	p.Close()
+}
+
+func TestFullSwitchDiscoveryAndCommands(t *testing.T) {
+	p := &DecisionPublisher{prefix: "homeassistant", deviceID: "energy_optimiser"}
+	data, topic := p.fullDiscovery()
+	assert.Equal(t, "homeassistant/switch/energy_optimiser/charge_to_full/config", topic)
+	var c map[string]any
+	require.NoError(t, json.Unmarshal(data, &c))
+	assert.Equal(t, "homeassistant/switch/energy_optimiser/charge_to_full/set", c["command_topic"])
+
+	got := make(chan bool, 4)
+	p.HandleFull(func(on bool) { got <- on })
+	p.fullCommand(true, "ON") // retained: a leftover, not a press
+	p.fullCommand(false, "nonsense")
+	p.fullCommand(false, "ON")
+	assert.True(t, <-got)
+	p.fullCommand(false, "OFF")
+	assert.False(t, <-got)
+	assert.Empty(t, got)
 }

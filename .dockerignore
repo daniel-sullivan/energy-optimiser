@@ -11,3 +11,7 @@ config.local.toml
 .env.local
 .deps
 energy-optimiser
+private-*/
+NATIVE-ACTIVATION-PREP.md
+NATIVE-INTEGRATION-RESULTS.md
+NATIVE-RELEASE-REVIEW.md

@@ -17,6 +17,10 @@ run = "go test -race -cover ./..."
 description = "Run golangci-lint"
 run = "golangci-lint run"
 
+[tasks.test-addon]
+description = "Verify native options preserve all control configuration"
+run = "python3 ha-addon/test_render.py"
+
 [tasks.check]
 description = "Build + test + lint"
-depends = ["build", "test", "lint"]
+depends = ["build", "test", "lint", "test-addon"]

@@ -21,6 +21,7 @@ type DashboardView struct {
 	Stale        bool // live HA feed is frozen/disconnected — numbers are not current
 
 	Decision       Decision
+	Full           bool // a "charge to full" request is running
 	Tiles          []Tile
 	ChargeGauge    Gauge
 	DischargeGauge Gauge
@@ -58,7 +59,7 @@ type Gauge struct {
 	Dash   float64 // dasharray length = Frac * Circ
 	Circ   float64 // ring circumference
 	Accent string  // charge / discharge
-	Active bool     // this direction is the one currently happening
+	Active bool    // this direction is the one currently happening
 }
 
 // Ribbon is the 72-hour tariff ribbon — the signature element. Geometry is
@@ -114,13 +115,13 @@ type SlotHover struct {
 
 // Forecast is the solar sparkline panel.
 type Forecast struct {
-	W, H      float64
-	Area      string
-	Line      string
-	Peak      string // "peak 6.4 kW"
-	PeakWhen  string // "tomorrow 12:30"
-	TotalKWh  string // integrated over the horizon
-	Empty     bool
+	W, H     float64
+	Area     string
+	Line     string
+	Peak     string // "peak 6.4 kW"
+	PeakWhen string // "tomorrow 12:30"
+	TotalKWh string // integrated over the horizon
+	Empty    bool
 }
 
 // EventVM is one upcoming planned state change.
@@ -160,6 +161,12 @@ func (s *Server) buildView() *DashboardView {
 	v.Tiles = buildTiles(st, socFrac, powerKW, pvKW, gridKW, loadKW)
 	v.ChargeGauge, v.DischargeGauge = s.buildGauges(socFrac, powerKW)
 	v.Decision = s.buildDecision(now, socFrac, sched)
+	if v.Full = s.provider.FullRequested(); v.Full {
+		v.Decision.Action = "Charging to full"
+		v.Decision.Accent = "charge"
+		v.Decision.Rationale = fmt.Sprintf("On request. Battery at %.0f%%; back to the normal plan at 100%%.", socFrac*100)
+		v.Decision.NextLabel = ""
+	}
 	v.Ribbon = s.buildRibbon(now, sched)
 	v.Forecast = s.buildForecast(sched)
 	v.Events = s.buildEvents(now, sched)

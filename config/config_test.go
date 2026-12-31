@@ -165,6 +165,20 @@ func TestParse(t *testing.T) {
 	}
 }
 
+func TestDeviceMonitorNativeValidation(t *testing.T) {
+	if err := (DeviceMonitor{}).ValidateNative(); err == nil || !strings.Contains(err.Error(), "device_monitor.url") {
+		t.Fatal("missing native URL was accepted")
+	}
+	d := DeviceMonitor{URL: "https://monitor", Token: "token", HistorySourceID: "ha-home", SourceID: "energy-optimiser-home", OutboxMaxBytes: 1024}
+	if err := d.ValidateNative(); err != nil {
+		t.Fatal(err)
+	}
+	d.OutboxMaxBytes = 0
+	if err := d.ValidateNative(); err == nil || !strings.Contains(err.Error(), "outbox_max_bytes") {
+		t.Fatal("missing outbox budget was accepted")
+	}
+}
+
 func TestRateAt(t *testing.T) {
 	cfg := Rates{
 		PeakRate:    0.35,
@@ -320,4 +334,49 @@ slot_duration = "30m"
 			t.Errorf("uniform grid must accept a :30 off-peak edge, got %v", err)
 		}
 	})
+}
+
+func TestNativeRuntimeRejectsLegacyEvenWhenNativeConfigured(t *testing.T) {
+	cfg := &Config{InfluxDB: InfluxDB{URL: "http://legacy"}, DeviceMonitor: DeviceMonitor{URL: "https://monitor", Token: "fixture", HistorySourceID: "ha", SourceID: "energy", OutboxMaxBytes: 100}}
+	if err := cfg.ValidateNative(); err == nil || !strings.Contains(err.Error(), "migrated") {
+		t.Fatalf("legacy runtime config accepted: %v", err)
+	}
+}
+
+func TestNativeSecretsAndExplicitCapacity(t *testing.T) {
+	t.Setenv("NATIVE_FIXTURE_TOKEN", "fixture-token")
+	for _, fileMode := range []os.FileMode{0600, 0644} {
+		dir := t.TempDir()
+		tokenFile := dir + "/token"
+		if err := os.WriteFile(tokenFile, []byte("fixture-token\n"), fileMode); err != nil {
+			t.Fatal(err)
+		}
+		native := `[device_monitor]
+url="https://monitor.example"
+history_source_id="ha-home"
+source_id="energy-home"
+outbox_max_bytes=12345
+token_file="` + tokenFile + `"
+`
+		path := dir + "/config.toml"
+		if err := os.WriteFile(path, []byte(testTOML+"\n"+native), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Parse(path)
+		if fileMode == 0644 {
+			if err == nil {
+				t.Fatal("public token file accepted")
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.DeviceMonitor.Token != "fixture-token" || cfg.DeviceMonitor.OutboxMaxBytes != 12345 || cfg.DeviceMonitor.OutboxDir != "/data/native-outbox" {
+			t.Fatal("native configuration was not resolved exactly")
+		}
+	}
+	if err := parseTOML(t, testTOML+"\n[device_monitor]\ntoken=\"env:NATIVE_FIXTURE_TOKEN\"\n"); err != nil {
+		t.Fatal(err)
+	}
 }

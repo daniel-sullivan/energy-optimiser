@@ -22,8 +22,8 @@ published back as Home Assistant entities, alongside a live web dashboard.
    (summed across sites), polled a couple of times a day and cached for the
    horizon.
 2. **Load model** — a per-slot demand prediction trained from historical
-   power readings in a VictoriaMetrics (or any InfluxDB-line-protocol
-   compatible) time-series store fed by Home Assistant. Cold-start safe: low
+   raw power readings in device-monitor, fed by the native Home Assistant
+   history exporter. Cold-start safe: low
    data coverage falls back to conservative defaults and a confidence score
    gates how aggressively the optimiser trusts its own predictions.
 3. **Optimise** — a MILP (variables: grid-charge permit, charge/discharge
@@ -60,9 +60,8 @@ binary to install, no process-global solver state to lock around.
   any MQTT switch with the same topic shape works.
 - Home Assistant sensors (or equivalent MQTT entities) for battery SOC, PV
   power, grid power, and load power.
-- A time-series datastore fed by Home Assistant's history (VictoriaMetrics,
-  or anything else that speaks InfluxDB line protocol / the `/api/v1/export`
-  query API) — this is what trains the load model and drives `backtest`.
+- The native device-monitor API and HA history exporter, with a scoped Energy
+  source token and raw history for the configured entities.
 - A free-tier [Solcast](https://www.solcast.com) account and rooftop site(s).
 - The [Mosquitto broker](https://github.com/home-assistant/addons/tree/master/mosquitto)
   add-on (or an external MQTT broker).
@@ -76,7 +75,7 @@ https://github.com/daniel-sullivan/energy-optimiser
 ```
 
 Install the add-on, then fill in the add-on options: Home Assistant
-WebSocket URL + token, entity IDs, time-series datastore URL, Solcast API
+WebSocket URL + token, entity IDs, native API/source/outbox settings, Solcast API
 key + site ID(s), battery capacity/limits, tariff rates and off-peak
 windows, and the MQTT device ID your inverter controller listens on. The
 add-on renders these into a `config.toml` at startup.
@@ -100,6 +99,14 @@ commands the "charge from mains" switch):
 | Decision Rationale | Human-readable explanation ("SoC forecast 34% by 04:30 → scheduling 02:00 charge") |
 | Charge Time Remaining | Hours to full at the current charge rate (raw + formatted) |
 | Discharge Time Remaining | Hours to the SOC floor at the current discharge rate (raw + formatted) |
+
+### Charge to full
+
+Press **Charge to full** on the dashboard, or turn on the `Charge to Full` switch
+in Home Assistant, to charge from the grid at any hour until the battery is full.
+The inverter then returns to battery priority and the normal plan. The charge
+current always follows the house load, so that house plus charging stays within
+`leg_limit_a` (default 50 A) on every mains leg.
 
 ### Dashboard
 
@@ -171,7 +178,7 @@ The dashboard is available at `http://localhost:8080` (or whatever
 | `forecast/` | Solcast solar forecast client (multi-site, cached); Open-Meteo weather client |
 | `loadmodel/` | Per-slot load prediction: each hour × day-of-week × season bucket's own recency-weighted mean (tracks load level and hour-of-day shape drift together), trained from the time-series store, with a data-coverage + distribution-shift confidence score |
 | `optimizer/` | go-milp problem builder, solver, typed schedule extraction |
-| `influx/` | Time-series client: queries via `/api/v1/export`, writes via InfluxDB line protocol |
+| `telemetry/` | Native authenticated raw-history queries, durable decision audit and external alert delivery |
 | `ha/` | Home Assistant WebSocket client: state subscriptions, service calls |
 | `actuator/` | Executes the current slot's decision: MQTT commands to the inverter controller |
 | `hub/` | The tick loop: forecast → predict load → solve → actuate → record → publish → broadcast |
@@ -189,3 +196,56 @@ mise run check   # build + test (race detector + coverage) + lint
 ## License
 
 See [LICENSE](LICENSE) for details.
+
+## Native history, audit and alerts
+
+Configure `[device_monitor]` (or the matching add-on options) with `url`, either
+`token` or `token_file`, `source_id` for this Energy writer, `history_source_id`
+for the HA exporter, and an explicitly chosen positive `outbox_max_bytes`.
+`outbox_dir` defaults to `native-outbox` inside the existing PV model data
+directory. `site` preserves the old alert routing identity (default `home`).
+HTTPS is required unless `allow_plain_http` is explicitly enabled. Native
+configuration is validated locally; construction does not probe availability.
+Tokens support the existing `env:VARIABLE` expansion. A token file must be a
+private regular file (mode 0600 or stricter). Credentials do not enter status
+responses or remote error messages.
+
+The Energy credential needs `source:read`, `states:read` for the configured HA
+source, `decisions:write`, and `alerts:write` for these configured external rules:
+`EnergyOptimiserGridCharge`, `EnergyOptimiserLowSoC`, and
+`EnergyOptimiserExpensiveDay`. Their source/site/severity and actual notification
+routes are configured on device-monitor. Old `[influxdb]` and `[alertmanager]`
+settings cause an explicit runtime migration error; there is no endpoint fallback.
+The legacy libraries remain only to retain their existing regression tests.
+
+Raw queries preserve full entity IDs and `[start,end)` timestamps, follow every
+bounded page of one snapshot, and validate total record counts, identity,
+ordering and quality. Power, percentage and temperature require exactly `W`, `%`
+and `°C`. Unknown/unavailable/nonnumeric states leave gaps; values are not filled
+or converted silently. A cursor expiry restarts the complete query once. Coverage
+is reported as supplied by the backend and does not claim that a scanned or empty
+recorder interval contains a complete physical history. Late historical backfill
+still requires the existing persisted PV model watermark to be reviewed before
+recalibration; model algorithms and stored state are unchanged.
+
+Successful non-dry-run decisions are queued with distinct decision IDs and the
+original slot timestamp; retries preserve the same body. Alerts preserve existing
+thresholds, labels, summaries, charge episode start time and expiry/resolve timing.
+Lifecycle state and its alert enqueue commit atomically. The sender recovers its
+source-wide uint64 revision above the local and server high-water marks before
+sending new events; retries retain assigned revisions. Alerts take priority over
+audit backlog. Network retries, auth pauses and permanent-payload quarantine run
+outside the control loop. Full/unwritable storage records a visible unqueued-loss
+count/interval while control continues. A private bbolt file serializes active
+writers and persists the queue across restarts.
+
+`GET /api/native-status` exposes redacted queue/quarantine counts, payload bytes,
+commit and loss evidence, readiness and the latest queried coverage per entity.
+The byte budget includes queued/quarantined envelopes; database pages and metadata
+need additional filesystem headroom. Quarantine and loss evidence are preserved;
+there is no implicit eviction or retention policy. Empty/default outbox capacity
+must be configured before activation, rather than silently selecting an outage
+budget. Local raw-import/coverage reconciliation, source permissions, TLS and
+notification routing must pass the migration acceptance checks before changing
+an installed add-on. Preserve mode, HA WebSocket/MQTT fields and every actuator
+setting in that separate deployment operation.

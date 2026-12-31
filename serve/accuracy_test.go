@@ -105,7 +105,10 @@ func TestAccuracyTemplateRenders(t *testing.T) {
 }
 
 // fakeProvider is a minimal StateProvider for full-page render tests.
-type fakeProvider struct{ snap AccuracySnapshot }
+type fakeProvider struct {
+	snap AccuracySnapshot
+	full *bool
+}
 
 func (f fakeProvider) Schedule() *optimizer.Schedule    { return nil }
 func (f fakeProvider) CurrentState() map[string]float64 { return map[string]float64{} }
@@ -115,6 +118,8 @@ func (f fakeProvider) DataStale() bool                  { return false }
 func (f fakeProvider) Accuracy() AccuracySnapshot       { return f.snap }
 func (f fakeProvider) Subscribe() *Subscriber           { return &Subscriber{C: make(chan struct{}, 1)} }
 func (f fakeProvider) Unsubscribe(*Subscriber)          {}
+func (f fakeProvider) FullRequested() bool              { return f.full != nil && *f.full }
+func (f fakeProvider) RequestFull(on bool)              { *f.full = on }
 
 // TestDashboardRoutePrintsAccuracyPanel renders the whole page through the real
 // handler + parsed template set and asserts the accuracy panel is wired in.

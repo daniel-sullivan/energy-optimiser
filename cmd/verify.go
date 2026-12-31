@@ -8,7 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"energy-optimiser/config"
-	"energy-optimiser/influx"
+	"energy-optimiser/telemetry"
 )
 
 // verifyCmd proves the VictoriaMetrics data spine returns samples for every entity the
@@ -22,7 +22,10 @@ var verifyCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		db, err := influx.New(cfg.InfluxDB)
+		if err := cfg.ValidateNative(); err != nil {
+			return err
+		}
+		db, err := telemetry.FromConfig(cfg.DeviceMonitor)
 		if err != nil {
 			return err
 		}
@@ -33,7 +36,7 @@ var verifyCmd = &cobra.Command{
 		to := time.Now()
 		from := to.Add(-24 * time.Hour)
 
-		type queryFn func(context.Context, string, time.Time, time.Time) ([]influx.Sample, error)
+		type queryFn func(context.Context, string, time.Time, time.Time) ([]telemetry.Sample, error)
 		probes := []struct {
 			name, entity string
 			fn           queryFn
@@ -45,7 +48,7 @@ var verifyCmd = &cobra.Command{
 			{"battery_power (W)", cfg.HomeAssistant.Entities.BatteryPower, db.QueryPower},
 		}
 
-		fmt.Printf("Metrics datastore %s — last 24h:\n", cfg.InfluxDB.URL)
+		fmt.Printf("Metrics datastore %s — last 24h:\n", cfg.DeviceMonitor.URL)
 		incomplete := false
 		for _, p := range probes {
 			if p.entity == "" {

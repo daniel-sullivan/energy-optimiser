@@ -24,7 +24,7 @@ var serveCmd = &cobra.Command{
 
 func init() {
 	serveCmd.Flags().BoolVar(&dryRun, "dry-run", false,
-		"read-only mode: connect to HA/InfluxDB but don't send any commands")
+		"read-only mode: connect to HA/native history but don't send any commands")
 	rootCmd.AddCommand(serveCmd)
 }
 

@@ -14,6 +14,7 @@ import (
 
 	"energy-optimiser/config"
 	"energy-optimiser/optimizer"
+	"energy-optimiser/telemetry"
 )
 
 //go:embed templates/*
@@ -36,6 +37,8 @@ type StateProvider interface {
 	LastTick() time.Time
 	DataStale() bool
 	Accuracy() AccuracySnapshot
+	FullRequested() bool
+	RequestFull(on bool) // returns at once; the inverter follows within a minute
 	Subscribe() *Subscriber
 	Unsubscribe(sub *Subscriber)
 }
@@ -81,9 +84,11 @@ func (s *Server) Start(ctx context.Context) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", s.handleDashboard)
 	mux.HandleFunc("GET /api/state", s.handleState)
+	mux.HandleFunc("GET /api/native-status", s.handleNativeStatus)
 	mux.HandleFunc("GET /api/schedule", s.handleSchedule)
 	mux.HandleFunc("GET /api/decision", s.handleDecision)
 	mux.HandleFunc("GET /sse", s.handleSSE)
+	mux.HandleFunc("POST /charge-to-full", s.handleFull)
 
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", s.port),
@@ -110,6 +115,17 @@ func (s *Server) handleDashboard(w http.ResponseWriter, _ *http.Request) {
 	}
 }
 
+// handleFull is the "charge to full" button: on=1 starts, on=0 stops.
+func (s *Server) handleFull(w http.ResponseWriter, r *http.Request) {
+	on := r.FormValue("on")
+	if on != "0" && on != "1" {
+		http.Error(w, "on must be 0 or 1", http.StatusBadRequest)
+		return
+	}
+	s.provider.RequestFull(on == "1")
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(s.provider.CurrentState())
@@ -126,13 +142,13 @@ func (s *Server) handleDecision(w http.ResponseWriter, _ *http.Request) {
 	v := s.buildView()
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"action":             v.Decision.Action,
-		"rationale":          v.Decision.Rationale,
-		"next":               v.Decision.NextLabel,
-		"charge_remaining":   v.ChargeGauge.Big,
+		"action":              v.Decision.Action,
+		"rationale":           v.Decision.Rationale,
+		"next":                v.Decision.NextLabel,
+		"charge_remaining":    v.ChargeGauge.Big,
 		"discharge_remaining": v.DischargeGauge.Big,
-		"confidence":         v.Confidence,
-		"last_tick":          v.LastTick,
+		"confidence":          v.Confidence,
+		"last_tick":           v.LastTick,
 	})
 }
 
@@ -211,4 +227,16 @@ func writeSSEEvent(w http.ResponseWriter, event, data string) {
 		_, _ = fmt.Fprintf(w, "data: %s\n", line)
 	}
 	_, _ = fmt.Fprint(w, "\n")
+}
+
+func (s *Server) handleNativeStatus(w http.ResponseWriter, r *http.Request) {
+	provider, ok := s.provider.(interface{ NativeStatus() telemetry.Status })
+	if !ok {
+		http.Error(w, "native status unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(provider.NativeStatus()); err != nil {
+		slog.Warn("native status response failed", "error", err)
+	}
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"sync"
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
@@ -110,6 +111,80 @@ type DecisionPublisher struct {
 	prefix   string
 	deviceID string
 	dryRun   bool
+
+	fullMu sync.Mutex
+	full   bool          // last known "charge to full" state
+	onFull func(on bool) // command handler; must not block
+}
+
+// HandleFull sets the handler for the "charge to full" switch. Call it before
+// Connect; it runs on its own goroutine.
+func (p *DecisionPublisher) HandleFull(f func(on bool)) { p.onFull = f }
+
+func (p *DecisionPublisher) fullTopic(leaf string) string {
+	return fmt.Sprintf("%s/switch/%s/charge_to_full/%s", p.prefix, p.deviceID, leaf)
+}
+
+// PublishFull reports the "charge to full" state to Home Assistant.
+func (p *DecisionPublisher) PublishFull(on bool) {
+	p.fullMu.Lock()
+	defer p.fullMu.Unlock()
+	p.full = on
+	p.sendFull()
+}
+
+func (p *DecisionPublisher) sendFull() {
+	if p.dryRun || p.client == nil {
+		return
+	}
+	p.client.Publish(p.fullTopic("state"), 1, true, onOff(p.full))
+}
+
+func onOff(on bool) string {
+	if on {
+		return "ON"
+	}
+	return "OFF"
+}
+
+// onConnect runs after every (re)connect: a new session has no subscriptions, and
+// the broker has just published our last will ("offline") if the old one dropped.
+func (p *DecisionPublisher) onConnect(c mqtt.Client) {
+	p.publishAvailability("online")
+	p.fullMu.Lock()
+	p.sendFull()
+	p.fullMu.Unlock()
+	if p.onFull == nil {
+		return
+	}
+	c.Subscribe(p.fullTopic("set"), 1, func(_ mqtt.Client, m mqtt.Message) { p.fullCommand(m.Retained(), string(m.Payload())) })
+}
+
+// fullCommand handles one switch command. Retained ones are leftovers, not presses.
+func (p *DecisionPublisher) fullCommand(retained bool, payload string) {
+	if retained || (payload != "ON" && payload != "OFF") {
+		slog.Warn("decision publisher: ignored charge-to-full command", "retained", retained, "payload", payload)
+		return
+	}
+	go p.onFull(payload == "ON")
+}
+
+// fullDiscovery is the discovery config of the "charge to full" switch.
+func (p *DecisionPublisher) fullDiscovery() ([]byte, string) {
+	data, _ := json.Marshal(map[string]any{
+		"name":               "Charge to Full",
+		"unique_id":          p.deviceID + "_charge_to_full",
+		"state_topic":        p.fullTopic("state"),
+		"command_topic":      p.fullTopic("set"),
+		"availability_topic": fmt.Sprintf("%s/sensor/%s/availability", p.prefix, p.deviceID),
+		"icon":               "mdi:battery-charging-100",
+		"device": map[string]any{
+			"identifiers":  []string{p.deviceID},
+			"name":         "Energy Optimiser",
+			"manufacturer": "energy-optimiser",
+		},
+	})
+	return data, p.fullTopic("config")
 }
 
 // NewDecisionPublisher builds the publisher. Mirrors actuator.New: the MQTT
@@ -144,6 +219,8 @@ func NewDecisionPublisher(cfg config.MQTT, dryRun bool) (*DecisionPublisher, err
 	opts.SetConnectionLostHandler(func(_ mqtt.Client, err error) {
 		slog.Warn("decision publisher: mqtt connection lost", "error", err)
 	})
+
+	opts.SetOnConnectHandler(p.onConnect)
 
 	p.client = mqtt.NewClient(opts)
 	return p, nil
@@ -183,6 +260,8 @@ func (p *DecisionPublisher) PublishDiscovery() {
 		data, topic := discoveryPayload(p.prefix, p.deviceID, s)
 		p.client.Publish(topic, 1, true, data)
 	}
+	data, topic := p.fullDiscovery()
+	p.client.Publish(topic, 1, true, data)
 }
 
 // discoveryPayload builds one entity's discovery config JSON and its config
