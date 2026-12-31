@@ -123,7 +123,7 @@ func TestStartupHeartbeatContinuesWhileStartupBlocks(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	close(act.startRelease)
-	_ = <-startDone
+	assert.NoError(t, <-startDone)
 	assert.Fail(t, "startup heartbeat did not refresh while actuator reconciliation remained blocked")
 }
 
