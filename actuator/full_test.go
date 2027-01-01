@@ -263,3 +263,16 @@ func TestLeftoverThresholdsAreUndoneAndOthersKept(t *testing.T) {
 	require.NoError(t, a.handle(command{kind: cmdWatchdog}))
 	assert.Equal(t, []string{"20", "45"}, []string{f.State(lowEntity), f.State(highEntity)})
 }
+
+// Seen 2027-01-01: the inverters stopped charging at a reading of 99, which never became
+// 100, so the request stayed on and the battery was run down again.
+func TestFullEndsAtNinetyNine(t *testing.T) {
+	a, f, clock := fullRig(t, ModeLive, "", 26, 19, "98")
+	require.NoError(t, a.handle(command{kind: cmdFull, on: true}))
+	assert.True(t, a.FullRequested())
+	f.setState(socEntity, "99")
+	clock.advance(30 * time.Second)
+	require.NoError(t, a.handle(command{kind: cmdWatchdog}))
+	assert.False(t, a.FullRequested())
+	assert.Equal(t, []string{"15", "30", "SBU"}, []string{f.State(lowEntity), f.State(highEntity), f.State(prioEntity)})
+}
