@@ -16,7 +16,8 @@ const (
 	// fullSOC is the battery percentage at which a "charge to full" request is done.
 	fullSOC = 99.5
 	// lowBelow / lowUntil make the inverter count the battery as low until it is full.
-	lowBelow = 99.0
+	// The inverter refuses 99 for the lower one; 90 is measured to work.
+	lowBelow = 90.0
 	lowUntil = 100.0
 	// blindAmps is the per-unit current allowed while the house load per leg is
 	// unknown: low enough to be harmless on top of any load the service can carry.

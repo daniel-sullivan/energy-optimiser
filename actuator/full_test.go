@@ -237,7 +237,7 @@ func TestFullCountsTheBatteryAsLowUntilItIsFull(t *testing.T) {
 	a, f, clock := fullRig(t, ModeLive, "", 26, 19, "66")
 	f.setState(prioEntity, "UTI")
 	require.NoError(t, a.handle(command{kind: cmdFull, on: true}))
-	assert.Equal(t, []string{"99", "100", "SOL"}, []string{f.State(lowEntity), f.State(highEntity), f.State(prioEntity)})
+	assert.Equal(t, []string{"90", "100", "SOL"}, []string{f.State(lowEntity), f.State(highEntity), f.State(prioEntity)})
 	assert.Equal(t, prioEntity, f.calls[len(f.calls)-1].entity)
 
 	n := len(f.calls)
@@ -254,7 +254,7 @@ func TestFullCountsTheBatteryAsLowUntilItIsFull(t *testing.T) {
 
 func TestLeftoverThresholdsAreUndoneAndOthersKept(t *testing.T) {
 	a, f, _ := fullRig(t, ModeLive, "", 20, 9, "80")
-	f.setState(lowEntity, "99")
+	f.setState(lowEntity, "90")
 	f.setState(highEntity, "100")
 	require.NoError(t, a.handle(command{kind: cmdWatchdog}))
 	assert.Equal(t, []string{"15", "30"}, []string{f.State(lowEntity), f.State(highEntity)})
