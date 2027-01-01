@@ -15,6 +15,9 @@ const (
 
 	// fullSOC is the battery percentage at which a "charge to full" request is done.
 	fullSOC = 99.5
+	// lowBelow / lowUntil make the inverter count the battery as low until it is full.
+	lowBelow = 99.0
+	lowUntil = 100.0
 	// blindAmps is the per-unit current allowed while the house load per leg is
 	// unknown: low enough to be harmless on top of any load the service can carry.
 	blindAmps = 5.0
@@ -73,8 +76,8 @@ func (a *Actuator) handleFull(on bool) error {
 }
 
 // driveFull holds the inverter in the "charge from mains at any hour" state:
-// timed charge off, house on mains (which lets the mains charger run outside the
-// timed windows), current at the most the breaker allows right now. It is called
+// timed charge off, the battery counted as low (only then does the mains charger run
+// outside the timed windows), current at the most the breaker allows right now. It is called
 // on every watchdog tick, so it also undoes foreign changes.
 func (a *Actuator) driveFull() error {
 	if !a.feedLive() {
@@ -96,7 +99,10 @@ func (a *Actuator) driveFull() error {
 	if err := a.settleCurrent(want); err != nil {
 		return fmt.Errorf("charge to full: set current: %w", err)
 	}
-	// Mains priority LAST, once the current is known to be within the limit.
+	// What starts the charger comes LAST, once the current is known to be within the limit.
+	if err := a.setLow(true); err != nil {
+		return fmt.Errorf("charge to full: count the battery as low: %w", err)
+	}
 	return a.setPriority(a.cfg.MainsPriority)
 }
 
@@ -108,7 +114,52 @@ func (a *Actuator) endFull(reason string) error {
 		return err
 	}
 	a.setFull(false)
-	return a.setPriority(a.cfg.NormalPriority)
+	return a.normalPriority()
+}
+
+// setLow makes the inverter count the battery as low until it is full, or puts the
+// normal thresholds back. Values somebody else chose are left alone when putting back.
+func (a *Actuator) setLow(low bool) error {
+	mains, battery := a.cfg.SOCToMainsNumber, a.cfg.SOCToBatteryNumber
+	if mains == "" || battery == "" {
+		return nil
+	}
+	if low {
+		// The upper one first: the lower may never be above it.
+		if err := a.setPercent(battery, lowUntil); err != nil {
+			return err
+		}
+		return a.setPercent(mains, lowBelow)
+	}
+	if a.isPercent(mains, lowBelow) {
+		if err := a.setPercent(mains, a.cfg.NormalSOCToMains); err != nil {
+			return err
+		}
+	}
+	if a.isPercent(battery, lowUntil) {
+		return a.setPercent(battery, a.cfg.NormalSOCToBattery)
+	}
+	return nil
+}
+
+func (a *Actuator) isPercent(entity string, want float64) bool {
+	v, err := strconv.ParseFloat(a.ha.State(entity), 64)
+	return err == nil && math.Abs(v-want) < 0.5
+}
+
+// setPercent writes one threshold, confirmed via read-back; a no-op if already there.
+func (a *Actuator) setPercent(entity string, want float64) error {
+	if a.isPercent(entity, want) {
+		return nil
+	}
+	a.pause()
+	slog.Info("actuator: battery threshold", "entity", entity, "percent", want)
+	return a.writeConfirmed(fmt.Sprintf("%s=%.0f", entity, want), entity,
+		func() error {
+			return a.callAck(numberDomain, "set_value", map[string]any{"entity_id": entity, "value": want})
+		},
+		func() bool { return a.isPercent(entity, want) },
+	)
 }
 
 // setPriority selects the inverter's output priority; a no-op if already there.
