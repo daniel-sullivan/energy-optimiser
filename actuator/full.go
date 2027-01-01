@@ -14,7 +14,8 @@ const (
 	selectDomain = "select"
 
 	// fullSOC is the battery percentage at which a "charge to full" request is done.
-	fullSOC = 99.5
+	// The inverters end the charge by themselves while the reading still says 99 (seen 2027-01-01).
+	fullSOC = 99.0
 	// lowBelow / lowUntil make the inverter count the battery as low until it is full.
 	// The inverter refuses 99 for the lower one; 90 is measured to work.
 	lowBelow = 90.0
