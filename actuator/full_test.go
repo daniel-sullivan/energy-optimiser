@@ -15,6 +15,8 @@ const (
 	leg1Entity = "sensor.house_l1"
 	leg2Entity = "sensor.house_l2"
 	prioEntity = "select.priority"
+	lowEntity  = "number.soc_to_mains"
+	highEntity = "number.soc_to_battery"
 )
 
 // fullRig is an actuator with the per-leg limit and output priority configured,
@@ -27,6 +29,8 @@ func fullRig(t *testing.T, mode Mode, dir string, leg1, leg2 float64, soc string
 	fake.setState(switchEntity, switchOff)
 	fake.setState(prioEntity, "SBU")
 	fake.setState(socEntity, soc)
+	fake.setState(lowEntity, "15")
+	fake.setState(highEntity, "30")
 	house(fake, leg1, leg2)
 	cfg := testCfg(t)
 	if dir != "" {
@@ -35,8 +39,10 @@ func fullRig(t *testing.T, mode Mode, dir string, leg1, leg2 float64, soc string
 	cfg.MaxChargeKW = 8
 	cfg.LegLimitA, cfg.LegAmpsPerAmp = 50, 0.55
 	cfg.LegLoadEntities = []string{leg1Entity, leg2Entity}
-	cfg.OutputPrioritySelect, cfg.MainsPriority, cfg.NormalPriority = prioEntity, "UTI", "SBU"
+	cfg.OutputPrioritySelect, cfg.MainsPriority, cfg.NormalPriority = prioEntity, "SOL", "SBU"
 	cfg.BatterySOCEntity = socEntity
+	cfg.SOCToMainsNumber, cfg.SOCToBatteryNumber = lowEntity, highEntity
+	cfg.NormalSOCToMains, cfg.NormalSOCToBattery = 15, 30
 	a, err := New(cfg, testRates(t), fake, mode)
 	require.NoError(t, err)
 	clock := &fakeClock{t: outWindow}
@@ -69,7 +75,7 @@ func TestFullChargesOutsideCheapHoursAndHandsBack(t *testing.T) {
 
 	require.NoError(t, a.handle(command{kind: cmdFull, on: true}))
 	assert.Equal(t, "38", f.State(ampsEntity), "8 kW over two units, 24 A house leaves room")
-	assert.Equal(t, "UTI", f.State(prioEntity))
+	assert.Equal(t, "SOL", f.State(prioEntity))
 	assert.Equal(t, switchOff, f.State(switchEntity))
 	assert.Equal(t, prioEntity, f.calls[len(f.calls)-1].entity, "mains priority last")
 
@@ -94,7 +100,7 @@ func TestFullTakesOverARunningTimedChargeAndCanBeCancelled(t *testing.T) {
 	require.Equal(t, switchOn, f.State(switchEntity))
 	require.NoError(t, a.handle(command{kind: cmdFull, on: true}))
 	assert.Equal(t, switchOff, f.State(switchEntity))
-	assert.Equal(t, "UTI", f.State(prioEntity))
+	assert.Equal(t, "SOL", f.State(prioEntity))
 	require.NoError(t, a.handle(command{kind: cmdFull, on: false}))
 	assert.Equal(t, "0", f.State(ampsEntity))
 	assert.Equal(t, "SBU", f.State(prioEntity))
@@ -191,7 +197,7 @@ func TestFullSurvivesARestart(t *testing.T) {
 	assert.True(t, b.FullRequested())
 	require.NoError(t, b.submit(context.Background(), command{kind: cmdWatchdog}))
 	assert.Equal(t, "38", f.State(ampsEntity))
-	assert.Equal(t, "UTI", f.State(prioEntity))
+	assert.Equal(t, "SOL", f.State(prioEntity))
 }
 
 func TestFullIsRefusedInObserveMode(t *testing.T) {
@@ -203,7 +209,7 @@ func TestFullIsRefusedInObserveMode(t *testing.T) {
 
 func TestLeftoverMainsPriorityIsUndone(t *testing.T) {
 	a, f, _ := fullRig(t, ModeLive, "", 20, 9, "80")
-	f.setState(prioEntity, "UTI")
+	f.setState(prioEntity, "SOL")
 	f.setState(ampsEntity, "20")
 	require.NoError(t, a.handle(command{kind: cmdWatchdog}))
 	assert.Equal(t, "SBU", f.State(prioEntity))
@@ -225,10 +231,35 @@ func TestForeignCutIsUndoneAtOnce(t *testing.T) {
 	assert.Equal(t, "38", f.State(ampsEntity))
 }
 
-// By day SOL leaves the mains charger off: a request found in that mode moves on to mains first.
-func TestFullLeavesSolarFirst(t *testing.T) {
-	a, f, _ := fullRig(t, ModeLive, "", 26, 19, "30")
-	f.setState(prioEntity, "SOL")
+// Measured 2027-01-01: outside the timed windows the mains charger starts only on solar
+// first and only while the battery counts as low; on mains first it never does.
+func TestFullCountsTheBatteryAsLowUntilItIsFull(t *testing.T) {
+	a, f, clock := fullRig(t, ModeLive, "", 26, 19, "66")
+	f.setState(prioEntity, "UTI")
 	require.NoError(t, a.handle(command{kind: cmdFull, on: true}))
-	assert.Equal(t, "UTI", f.State(prioEntity))
+	assert.Equal(t, []string{"90", "100", "SOL"}, []string{f.State(lowEntity), f.State(highEntity), f.State(prioEntity)})
+	assert.Equal(t, prioEntity, f.calls[len(f.calls)-1].entity)
+
+	n := len(f.calls)
+	clock.advance(30 * time.Second)
+	require.NoError(t, a.handle(command{kind: cmdWatchdog}))
+	assert.Len(t, f.calls, n, "nothing is written twice")
+
+	f.setState(socEntity, "100")
+	clock.advance(30 * time.Second)
+	require.NoError(t, a.handle(command{kind: cmdWatchdog}))
+	assert.False(t, a.FullRequested())
+	assert.Equal(t, []string{"15", "30", "SBU"}, []string{f.State(lowEntity), f.State(highEntity), f.State(prioEntity)})
+}
+
+func TestLeftoverThresholdsAreUndoneAndOthersKept(t *testing.T) {
+	a, f, _ := fullRig(t, ModeLive, "", 20, 9, "80")
+	f.setState(lowEntity, "90")
+	f.setState(highEntity, "100")
+	require.NoError(t, a.handle(command{kind: cmdWatchdog}))
+	assert.Equal(t, []string{"15", "30"}, []string{f.State(lowEntity), f.State(highEntity)})
+	f.setState(lowEntity, "20")
+	f.setState(highEntity, "45")
+	require.NoError(t, a.handle(command{kind: cmdWatchdog}))
+	assert.Equal(t, []string{"20", "45"}, []string{f.State(lowEntity), f.State(highEntity)})
 }

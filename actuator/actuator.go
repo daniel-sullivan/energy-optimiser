@@ -793,13 +793,13 @@ func (a *Actuator) handleWatchdog() error {
 	return a.normalPriority()
 }
 
-// normalPriority keeps the house on battery priority whenever no "charge to full"
-// request is running, so a leftover manual change cannot idle the battery.
+// normalPriority keeps the house on battery priority, with the normal thresholds, whenever
+// no "charge to full" request is running, so a leftover change cannot idle the battery.
 func (a *Actuator) normalPriority() error {
 	if !a.mode.actuates() || !a.feedLive() {
 		return nil
 	}
-	return a.setPriority(a.cfg.NormalPriority)
+	return errors.Join(a.setPriority(a.cfg.NormalPriority), a.setLow(false))
 }
 
 // --- startup reconciliation ---

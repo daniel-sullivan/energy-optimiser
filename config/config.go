@@ -467,11 +467,19 @@ type ActuatorHW struct {
 	LegLoadEntities []string `toml:"leg_load_entities"`
 
 	// OutputPrioritySelect is the inverter's output priority. "Charge to full" uses
-	// MainsPriority (house on mains, mains charging at any hour, sun or not); otherwise the
-	// actuator keeps NormalPriority (house on battery).
+	// MainsPriority; otherwise the actuator keeps NormalPriority (house on battery).
 	OutputPrioritySelect string `toml:"output_priority_select"`
 	MainsPriority        string `toml:"mains_priority"`
 	NormalPriority       string `toml:"normal_priority"`
+
+	// SOCToMainsNumber and SOCToBatteryNumber are the battery percentages below which the
+	// inverter goes to mains and from which it goes back to battery. Outside a timed
+	// window it charges from mains only while the battery counts as low, so "charge to
+	// full" raises both; otherwise they are at the normal values.
+	SOCToMainsNumber   string  `toml:"soc_to_mains_number"`
+	SOCToBatteryNumber string  `toml:"soc_to_battery_number"`
+	NormalSOCToMains   float64 `toml:"normal_soc_to_mains"`
+	NormalSOCToBattery float64 `toml:"normal_soc_to_battery"`
 	// BatterySOCEntity is derived from HomeAssistant.Entities, not TOML.
 	BatterySOCEntity string `toml:"-"`
 
@@ -804,8 +812,20 @@ func (c *Config) finalizeActuator() {
 		a.OutputPrioritySelect = "select.srne_solar_system_output_priority"
 	}
 	if a.MainsPriority == "" {
-		// Not SOL: that runs the house from the sun by day, and the mains charger stops (seen 2027-01-01).
-		a.MainsPriority = "UTI"
+		// Not UTI: with that the mains charger never starts (measured 2027-01-01).
+		a.MainsPriority = "SOL"
+	}
+	if a.SOCToMainsNumber == "" {
+		a.SOCToMainsNumber = "number.srne_solar_system_soc_switch_to_mains"
+	}
+	if a.SOCToBatteryNumber == "" {
+		a.SOCToBatteryNumber = "number.srne_solar_system_soc_switch_to_battery"
+	}
+	if a.NormalSOCToMains == 0 {
+		a.NormalSOCToMains = 15
+	}
+	if a.NormalSOCToBattery == 0 {
+		a.NormalSOCToBattery = 30
 	}
 	if a.NormalPriority == "" {
 		a.NormalPriority = "SBU"
