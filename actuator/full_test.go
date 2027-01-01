@@ -35,7 +35,7 @@ func fullRig(t *testing.T, mode Mode, dir string, leg1, leg2 float64, soc string
 	cfg.MaxChargeKW = 8
 	cfg.LegLimitA, cfg.LegAmpsPerAmp = 50, 0.55
 	cfg.LegLoadEntities = []string{leg1Entity, leg2Entity}
-	cfg.OutputPrioritySelect, cfg.MainsPriority, cfg.NormalPriority = prioEntity, "SOL", "SBU"
+	cfg.OutputPrioritySelect, cfg.MainsPriority, cfg.NormalPriority = prioEntity, "UTI", "SBU"
 	cfg.BatterySOCEntity = socEntity
 	a, err := New(cfg, testRates(t), fake, mode)
 	require.NoError(t, err)
@@ -69,7 +69,7 @@ func TestFullChargesOutsideCheapHoursAndHandsBack(t *testing.T) {
 
 	require.NoError(t, a.handle(command{kind: cmdFull, on: true}))
 	assert.Equal(t, "38", f.State(ampsEntity), "8 kW over two units, 24 A house leaves room")
-	assert.Equal(t, "SOL", f.State(prioEntity))
+	assert.Equal(t, "UTI", f.State(prioEntity))
 	assert.Equal(t, switchOff, f.State(switchEntity))
 	assert.Equal(t, prioEntity, f.calls[len(f.calls)-1].entity, "mains priority last")
 
@@ -94,7 +94,7 @@ func TestFullTakesOverARunningTimedChargeAndCanBeCancelled(t *testing.T) {
 	require.Equal(t, switchOn, f.State(switchEntity))
 	require.NoError(t, a.handle(command{kind: cmdFull, on: true}))
 	assert.Equal(t, switchOff, f.State(switchEntity))
-	assert.Equal(t, "SOL", f.State(prioEntity))
+	assert.Equal(t, "UTI", f.State(prioEntity))
 	require.NoError(t, a.handle(command{kind: cmdFull, on: false}))
 	assert.Equal(t, "0", f.State(ampsEntity))
 	assert.Equal(t, "SBU", f.State(prioEntity))
@@ -191,7 +191,7 @@ func TestFullSurvivesARestart(t *testing.T) {
 	assert.True(t, b.FullRequested())
 	require.NoError(t, b.submit(context.Background(), command{kind: cmdWatchdog}))
 	assert.Equal(t, "38", f.State(ampsEntity))
-	assert.Equal(t, "SOL", f.State(prioEntity))
+	assert.Equal(t, "UTI", f.State(prioEntity))
 }
 
 func TestFullIsRefusedInObserveMode(t *testing.T) {
@@ -203,7 +203,7 @@ func TestFullIsRefusedInObserveMode(t *testing.T) {
 
 func TestLeftoverMainsPriorityIsUndone(t *testing.T) {
 	a, f, _ := fullRig(t, ModeLive, "", 20, 9, "80")
-	f.setState(prioEntity, "SOL")
+	f.setState(prioEntity, "UTI")
 	f.setState(ampsEntity, "20")
 	require.NoError(t, a.handle(command{kind: cmdWatchdog}))
 	assert.Equal(t, "SBU", f.State(prioEntity))
@@ -223,4 +223,12 @@ func TestForeignCutIsUndoneAtOnce(t *testing.T) {
 	clock.advance(30 * time.Second)
 	require.NoError(t, a.handle(command{kind: cmdWatchdog}))
 	assert.Equal(t, "38", f.State(ampsEntity))
+}
+
+// By day SOL leaves the mains charger off: a request found in that mode moves on to mains first.
+func TestFullLeavesSolarFirst(t *testing.T) {
+	a, f, _ := fullRig(t, ModeLive, "", 26, 19, "30")
+	f.setState(prioEntity, "SOL")
+	require.NoError(t, a.handle(command{kind: cmdFull, on: true}))
+	assert.Equal(t, "UTI", f.State(prioEntity))
 }

@@ -467,7 +467,7 @@ type ActuatorHW struct {
 	LegLoadEntities []string `toml:"leg_load_entities"`
 
 	// OutputPrioritySelect is the inverter's output priority. "Charge to full" uses
-	// MainsPriority (house on mains, mains charging at any hour); otherwise the
+	// MainsPriority (house on mains, mains charging at any hour, sun or not); otherwise the
 	// actuator keeps NormalPriority (house on battery).
 	OutputPrioritySelect string `toml:"output_priority_select"`
 	MainsPriority        string `toml:"mains_priority"`
@@ -804,7 +804,8 @@ func (c *Config) finalizeActuator() {
 		a.OutputPrioritySelect = "select.srne_solar_system_output_priority"
 	}
 	if a.MainsPriority == "" {
-		a.MainsPriority = "SOL"
+		// Not SOL: that runs the house from the sun by day, and the mains charger stops (seen 2027-01-01).
+		a.MainsPriority = "UTI"
 	}
 	if a.NormalPriority == "" {
 		a.NormalPriority = "SBU"
